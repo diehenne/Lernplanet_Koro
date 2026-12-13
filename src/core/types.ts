@@ -23,6 +23,8 @@ export interface BuiltItem {
   x: number;
   z: number;
   ry: number;
+  /** Nur bei abgelegtem Holz: brennt als Lagerfeuer. */
+  lit?: boolean;
 }
 
 export interface Profile {

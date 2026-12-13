@@ -32,7 +32,9 @@ export function openInventory(spec: InventorySpec): void {
           } else if (kind === 'outfit') {
             const worn = p.outfit[i.slot!] === i.id;
             action = `<button data-a="${worn ? 'takeoff' : 'wear'}" data-id="${i.id}">${worn ? de.inv.takeOff : de.inv.wear}</button>`;
-          } else if (kind === 'build') action = `<button data-a="place" data-id="${i.id}">${de.inv.place}</button>`;
+          } else if (kind === 'build' || i.id === 'wood') {
+            action = `<button data-a="place" data-id="${i.id}">${i.id === 'wood' ? de.inv.drop : de.inv.place}</button>`;
+          }
           return `<div class="inv-row ${inUse(p, i.id) ? 'held' : ''}"><span class="e">${i.emoji}</span><span class="n">${i.name} ×${n}</span>${action}</div>`;
         })
         .join('');

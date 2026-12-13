@@ -4,14 +4,14 @@ import { groundTexture, groundBump, pathTexture } from './textures';
 import { sfx } from '../ui/sfx';
 import type { Op, Profile } from '../core/types';
 import { OPS } from '../core/types';
-import { AREAS, BIOME_CENTER, DOG_STATION, WALL_STATION, ENGLISH, GRID, GRID_Z, X0, X1, Z0, Z1, areaAt, areaById, areaStations, portalStations, HUB_SPAWN, biomeAt, cellOf, extraStations, heightAt, villageOf, type Station } from '../core/layout';
+import { AREAS, BIOME_CENTER, DOG_STATION, WALL_STATION, ENGLISH, FAINT_SPAWN, GRID, GRID_Z, X0, X1, Z0, Z1, areaAt, areaById, areaStations, portalStations, HUB_SPAWN, biomeAt, cellOf, extraStations, heightAt, villageOf, type Station } from '../core/layout';
 import { chestLoot, treasureLoot, type Loot } from '../core/loot';
 import { earn } from '../core/money';
 import { addItem, bagSize, itemById, pickUp, place } from '../core/shop';
 import { de } from '../i18n/de';
 import type { Cmd, InputState } from './input';
 import {
-  createBridgeSign, createBuilder, createConstructionSite, createBuildItem, createCactus, createDeadTree, createDog, createPuppy, createFruitTree, createHero, createHole, createKorok,
+  createBridgeSign, createBuilder, createCampfire, createConstructionSite, createBuildItem, createCactus, createDeadTree, createDog, createPuppy, createFruitTree, createHero, createHole, createKorok,
   createLily, createMountain, createMushroom, createRock, createSignpost, createSlime, createSparkle, createStall,
   createTablet, createTool, createTree, createHouse, applyOutfit, toon,
 } from './characters';
@@ -23,7 +23,7 @@ import { HeroAnimator } from './heroAnim';
 
 const SKY_TINT = new THREE.Color(0.62, 0.8, 1.15);
 export type { Station } from '../core/layout';
-export type ActionKind = 'place' | 'open' | 'talk' | 'sword' | 'axe' | 'shovel' | null;
+export type ActionKind = 'place' | 'open' | 'talk' | 'fire' | 'ignite' | 'sword' | 'axe' | 'shovel' | null;
 export interface Ctx {
   action: ActionKind;
   pickup: boolean;
@@ -49,8 +49,10 @@ const JUMP_V = 7.8;
 const GRAVITY = 22;
 const HERO_R = 0.4;
 const CULL = 58;
-const BUILD_R: Record<string, number> = { flower: 0.2, fence: 0.7, bush: 0.5, lantern: 0.3, tree: 0.6, flag: 0.3, chest: 0.55, statue: 0.5, fountain: 1.1, house: 1.3 };
-const BUILD_H: Record<string, number> = { flower: 0.3, fence: 0.8, bush: 0.7, lantern: 99, tree: 99, flag: 99, chest: 0.6, statue: 99, fountain: 99, house: 99 };
+const BUILD_R: Record<string, number> = { flower: 0.2, fence: 0.7, bush: 0.5, lantern: 0.3, tree: 0.6, flag: 0.3, chest: 0.55, statue: 0.5, fountain: 1.1, house: 1.3, wood: 0.55 };
+const BUILD_H: Record<string, number> = { flower: 0.3, fence: 0.8, bush: 0.7, lantern: 99, tree: 99, flag: 99, chest: 0.6, statue: 99, fountain: 99, house: 99, wood: 0.4 };
+const FIRE_SAFE_R = 8.5;
+const FIRE_FLEE_R = 9.5;
 const SLIME_COLORS: Record<Op, number> = { add: 0x66cc55, sub: 0x7ac8ff, mul: 0xffb347, div: 0xb070e0 };
 
 function seeded(seed: number): () => number {
@@ -159,6 +161,7 @@ export class World {
   onArea: (id: string) => void = () => {};
   private spinners: THREE.Object3D[] = [];
   onTalk: (kid: string) => void = () => {};
+  onFire: () => void = () => {};
   onHurt: () => void = () => {};
 
   private worldGroup = new THREE.Group();
@@ -481,7 +484,7 @@ export class World {
     }
   }
 
-  private addDecor(obj: THREE.Object3D, x: number, z: number, scale = 1, r = 0, h = 99, kind?: 'tree' | 'solid', rot = 0): Obstacle | null {
+  private addDecor(obj: THREE.Object3D, x: number, z: number, scale = 1, r = 0, h = 99, kind?: 'tree' | 'cactus' | 'solid', rot = 0): Obstacle | null {
     obj.position.set(x, heightAt(x, z), z);
     obj.scale.setScalar(scale);
     obj.rotation.y = rot;
@@ -670,7 +673,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       else if (op === 'sub') {
         if (i % 3 === 0) this.addDecor(createMountain(rng), p.x, p.z, 1 + rng(), 2.2, 99, 'solid', rot);
         else this.addDecor(createTree(rng, true), p.x, p.z, 0.8 + rng() * 0.5, 0.6, 99, 'tree', rot);
-      } else if (op === 'mul') this.addDecor(createCactus(rng), p.x, p.z, 0.8 + rng() * 0.7, 0.5, 99, 'solid', rot);
+      } else if (op === 'mul') this.addDecor(createCactus(rng), p.x, p.z, 0.8 + rng() * 0.7, 0.5, 99, 'cactus', rot);
       else this.addDecor(createDeadTree(rng), p.x, p.z, 0.8 + rng() * 0.6, 0.5, 99, 'tree', rot);
     }
     for (let i = 0; i < 40; i++) {
@@ -934,8 +937,8 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     applyOutfit(this.hero, this.profile.outfit);
   }
 
-  addBuilt(b: { uid: number; item: string; x: number; z: number; ry: number }): void {
-    const obj = createBuildItem(b.item);
+  addBuilt(b: { uid: number; item: string; x: number; z: number; ry: number; lit?: boolean }): void {
+    const obj = b.item === 'wood' && b.lit ? createCampfire() : createBuildItem(b.item);
     obj.position.set(b.x, heightAt(b.x, b.z), b.z);
     obj.rotation.y = b.ry;
     this.builtGroup.add(obj);
@@ -1022,8 +1025,12 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   teleportTo(where: string): void {
     if (this.inside) { this.inside = null; this.interiorGroup.visible = false; this.onHouse(false); }
     const area = areaById(where);
-    const p = where === 'hub' ? HUB_SPAWN : area ? area.spawn : villageOf(where as Op).spawn;
+    const p = where === 'hub' ? HUB_SPAWN : where === 'faint' ? FAINT_SPAWN : area ? area.spawn : villageOf(where as Op).spawn;
     this.hero.position.set(p.x, heightAt(p.x, p.z), p.z);
+    if (where === 'faint') {
+      this.hero.rotation.y = Math.PI;
+      this.camYaw = 0;
+    }
     this.vy = 0;
     this.air = false;
     this.snapCamera = true;
@@ -1155,6 +1162,31 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     return best;
   }
 
+  private woodNear(range = 2.6) {
+    const p = this.hero.position;
+    let best = null as (typeof this.profile.built)[number] | null;
+    let bd = range;
+    for (const b of this.profile.built) {
+      if (b.item !== 'wood' || b.lit || (b.x > INTERIOR_X / 2) !== !!this.inside) continue;
+      const d = Math.hypot(b.x - p.x, b.z - p.z);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return best;
+  }
+
+  private fireNear(range = 2.6) {
+    if (this.inside) return null;
+    const p = this.hero.position;
+    let best = null as (typeof this.profile.built)[number] | null;
+    let bd = range;
+    for (const b of this.profile.built) {
+      if (b.item !== 'wood' || !b.lit || b.x > INTERIOR_X / 2) continue;
+      const d = Math.hypot(b.x - p.x, b.z - p.z);
+      if (d < bd) { bd = d; best = b; }
+    }
+    return best;
+  }
+
   private notice(text: string): void {
     this.onNotice(text);
   }
@@ -1200,6 +1232,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     }
     const talk = this.korokNear();
     if (talk) { this.onTalk(talk); return; }
+    if (this.fireNear()) { this.onFire(); return; }
     const tool = this.profile.tool;
     if (!tool) return this.notice(de.notice.noTool);
     this.anim.startAction(tool === 'sword' || tool === 'axe' ? tool : 'shovel', this.hero.position, this.hero.rotation.y);
@@ -1236,11 +1269,24 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   }
 
   private chop(): void {
+    // Abgelegtes Holz mit der Axt schlagen → Funken entzünden ein Lagerfeuer!
+    const wood = this.woodNear();
+    if (wood) {
+      if (this.inside) return this.notice(de.notice.noFireInside);
+      wood.lit = true;
+      this.removeBuilt(wood.uid, wood.item);
+      this.addBuilt(wood);
+      this.anim.spawnSparks(wood.x, heightAt(wood.x, wood.z), wood.z, 0xff7722, 18);
+      sfx('ignite');
+      this.notice(de.notice.fireLit);
+      this.onChange();
+      return;
+    }
     const p = this.hero.position;
     let best: Obstacle | null = null;
     let bd = 2.6;
     for (const o of this.obstacles) {
-      if (o.kind !== 'tree' || !o.obj) continue;
+      if ((o.kind !== 'tree' && o.kind !== 'cactus') || !o.obj) continue;
       const d = Math.hypot(o.x - p.x, o.z - p.z) - o.r;
       if (d < bd) { bd = d; best = o; }
     }
@@ -1249,7 +1295,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     this.decor = this.decor.filter((d) => d.obj !== best!.obj);
     const regrow: Regrow = { obj: best.obj, o: best, x: best.x, z: best.z, scale: best.obj.scale.x, t: 90, grow: 0 };
     this.falling.push({ obj: best.obj, t: 0, regrow });
-    this.anim.spawnWoodChips(best.x, heightAt(best.x, best.z), best.z);
+    this.anim.spawnWoodChips(best.x, heightAt(best.x, best.z), best.z, best.kind === 'cactus');
     sfx('chop');
     setTimeout(() => sfx('treefall'), 250);
     addItem(this.profile.inventory, 'wood', 2);
@@ -1312,10 +1358,12 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       if (busy) return this.notice(de.notice.houseNotEmpty);
     }
     delete this.profile.chests[`b${b.uid}`];
+    const wasLit = !!b.lit;
     const done = pickUp(this.profile, b.uid);
     if (done) {
+      sfx('pickup');
       this.removeBuilt(done.uid, done.item);
-      this.notice(de.notice.pickedUp(itemById(done.item).emoji));
+      this.notice(wasLit ? de.notice.fireOut : de.notice.pickedUp(itemById(done.item).emoji));
       this.onChange();
     }
   }
@@ -1472,7 +1520,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   private standHeight(p: THREE.Vector3, ground: number): number {
     let top = ground;
     for (const o of this.active()) {
-      if (o.h > 1.6 || o.kind === 'tree') continue;
+      if (o.h > 1.6 || o.kind === 'tree' || o.kind === 'cactus') continue;
       if (Math.abs(p.x - o.x) > o.r + HERO_R || Math.abs(p.z - o.z) > o.r + HERO_R) continue;
       if (Math.hypot(p.x - o.x, p.z - o.z) > o.r + HERO_R + 0.05) continue;
       const t = ground + o.h;
@@ -1528,6 +1576,8 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     const p = this.hero.position;
     this.invuln = Math.max(0, this.invuln - dt);
     this.hero.visible = this.invuln <= 0 || Math.floor(this.t * 20) % 2 === 0;
+    const fires = this.profile.built.filter((b) => b.item === 'wood' && b.lit && b.x < INTERIOR_X / 2);
+    const heroSafe = fires.some((f) => Math.hypot(p.x - f.x, p.z - f.z) < FIRE_SAFE_R);
     for (const e of this.enemies) {
       if (e.dead > 0) {
         e.dead -= dt;
@@ -1535,9 +1585,22 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         continue;
       }
       if (Math.abs(e.x - p.x) > 45 || Math.abs(e.z - p.z) > 45) continue;
+      // Monster haben Angst vor Feuer: sie fliehen vor brennenden Lagerfeuern und greifen dort nicht an
+      let scareFire: (typeof fires)[number] | null = null;
+      let scareDist = FIRE_FLEE_R;
+      for (const f of fires) {
+        const df = Math.hypot(e.x - f.x, e.z - f.z);
+        if (df < scareDist) { scareDist = df; scareFire = f; }
+      }
       const dh = Math.hypot(p.x - e.x, p.z - e.z);
       let speed = 0;
-      if (dh < 7 && !this.paused) {
+      if (scareFire) {
+        const fx = e.x - scareFire.x, fz = e.z - scareFire.z;
+        const fl = Math.hypot(fx, fz) || 1;
+        e.tx = scareFire.x + (fx / fl) * (FIRE_FLEE_R + 3);
+        e.tz = scareFire.z + (fz / fl) * (FIRE_FLEE_R + 3);
+        speed = 3.2;
+      } else if (dh < 7 && !this.paused && !heroSafe) {
         e.tx = p.x; e.tz = p.z;
         speed = 2.2;
       } else {
@@ -1552,16 +1615,25 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       const dx = e.tx - e.x, dz = e.tz - e.z;
       const d = Math.hypot(dx, dz);
       if (d > 0.3) {
-        e.x += (dx / d) * speed * dt;
-        e.z += (dz / d) * speed * dt;
+        const nx = e.x + (dx / d) * speed * dt;
+        const nz = e.z + (dz / d) * speed * dt;
+        // Nicht aus Versehen in den Sicherheitsbereich eines Feuers laufen
+        if (scareFire || !fires.some((f) => Math.hypot(nx - f.x, nz - f.z) < FIRE_SAFE_R)) {
+          e.x = nx;
+          e.z = nz;
+        }
         e.obj.rotation.y = Math.atan2(dx, dz);
       }
       e.x += e.kx * dt; e.z += e.kz * dt;
+      e.x = Math.min(X1 - 2, Math.max(X0 + 2, e.x));
+      e.z = Math.min(Z1 - 2, Math.max(Z0 + 2, e.z));
       e.kx *= 0.85; e.kz *= 0.85;
       e.obj.position.set(e.x, heightAt(e.x, e.z), e.z);
       const b = e.obj.userData.body;
-      b.scale.y = 0.85 + Math.sin(this.t * 5 + e.hx) * 0.1;
-      if (dh < 0.95 && this.invuln <= 0 && p.y - this.gy < 0.4) {
+      b.scale.y = scareFire
+        ? 0.82 + Math.sin(this.t * 14 + e.hx) * 0.16
+        : 0.85 + Math.sin(this.t * 5 + e.hx) * 0.1;
+      if (dh < 0.95 && this.invuln <= 0 && p.y - this.gy < 0.4 && !heroSafe && !scareFire) {
         this.invuln = 1.2;
         this.anim.onHurt();
         this.onHurt();
@@ -1659,6 +1731,33 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       s.obj.rotation.y += dt * 2;
       s.obj.position.y = s.y + 0.5 + Math.sin(this.t * 3 + s.x) * 0.12;
     }
+    // Brennende Lagerfeuer animieren (Flammen, Funken, warmes Flackerlicht)
+    const hp = this.hero.position;
+    for (const { obj, obs } of this.builtObs.values()) {
+      if (!obj.userData.campfire) continue;
+      const near = !this.inside && Math.hypot(obs.x - hp.x, obs.z - hp.z) < 28;
+      const light = obj.userData.light as THREE.PointLight | undefined;
+      if (light) {
+        light.visible = near;
+        if (near) light.intensity = 3.1 + Math.sin(this.t * 11 + obs.x) * 0.5 + Math.cos(this.t * 17 + obs.z) * 0.3;
+      }
+      if (!near) continue;
+      const flames = obj.userData.flames as THREE.Mesh[];
+      for (let i = 0; i < flames.length; i++) {
+        const f = flames[i];
+        const ph = (f.userData.phase as number) + this.t * (9 + i * 1.7);
+        f.scale.set(0.9 + Math.sin(ph * 1.1) * 0.14, 0.85 + Math.sin(ph) * 0.25, 0.9 + Math.cos(ph * 0.9) * 0.14);
+        f.rotation.y = this.t * (1.5 + i * 0.4);
+        f.rotation.z = Math.sin(ph * 0.7) * 0.12;
+      }
+      const embers = obj.userData.embers as THREE.Mesh[];
+      for (const em of embers) {
+        const cyc = ((this.t * 0.65 + (em.userData.phase as number)) % 1);
+        const ang = (em.userData.ang as number) + cyc * 4;
+        em.position.set(Math.cos(ang) * (0.1 + cyc * 0.25), 0.35 + cyc * 1.45, Math.sin(ang) * (0.1 + cyc * 0.25));
+        em.scale.setScalar(Math.max(0.05, 1 - cyc));
+      }
+    }
     for (let i = this.falling.length - 1; i >= 0; i--) {
       const f = this.falling[i];
       f.t += dt;
@@ -1743,6 +1842,8 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     if (this.placing) action = 'place';
     else if (this.chestNear()) action = 'open';
     else if (this.korokNear()) action = 'talk';
+    else if (this.fireNear()) action = 'fire';
+    else if (this.profile.tool === 'axe' && this.woodNear()) action = 'ignite';
     else if (this.profile.tool) action = this.profile.tool as ActionKind;
     const pickup = !!this.placing || !!this.builtNear();
     const key = `${action}|${pickup}`;

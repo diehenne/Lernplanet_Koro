@@ -556,7 +556,98 @@ export function createBuildItem(id: string): THREE.Group {
       break;
     case 'house':
       return createHouse();
+    case 'wood': {
+      // Abgelegtes Brennholz: gekreuzte Holzscheite im kleinen Steinkreis
+      for (let i = 0; i < 6; i++) {
+        const a = (i / 6) * Math.PI * 2;
+        const st = mesh(new THREE.DodecahedronGeometry(0.11, 0), 0x8f969e);
+        st.scale.set(1.1, 0.65, 1);
+        g.add(at(st, Math.cos(a) * 0.44, 0.06, Math.sin(a) * 0.44));
+      }
+      for (let i = 0; i < 4; i++) {
+        const a = (i / 4) * Math.PI + 0.25;
+        const log = new THREE.Group();
+        const bark = mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.85, 10), wood);
+        bark.rotation.z = Math.PI / 2;
+        log.add(bark);
+        for (const s of [-1, 1]) {
+          const cut = mesh(new THREE.CylinderGeometry(0.072, 0.072, 0.02, 10), 0xdcb886);
+          cut.rotation.z = Math.PI / 2;
+          cut.position.x = s * 0.425;
+          log.add(cut);
+        }
+        log.position.set(0, 0.1 + (i % 2) * 0.11, 0);
+        log.rotation.y = a;
+        log.rotation.x = i >= 2 ? 0.14 : -0.06;
+        g.add(log);
+      }
+      break;
+    }
   }
+  return g;
+}
+
+/** Entzündetes Lagerfeuer mit Steinkreis, Glut, tanzenden Flammen, Funken und warmem Licht. */
+export function createCampfire(): THREE.Group {
+  const g = new THREE.Group();
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2;
+    const st = mesh(new THREE.DodecahedronGeometry(0.13, 0), 0x7e858d);
+    st.scale.set(1.15, 0.65, 1);
+    g.add(at(st, Math.cos(a) * 0.5, 0.07, Math.sin(a) * 0.5));
+  }
+  // Verkohlte Holzscheite
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI + 0.25;
+    const log = mesh(new THREE.CylinderGeometry(0.085, 0.095, 0.85, 10), 0x5c381c);
+    log.rotation.z = Math.PI / 2;
+    log.rotation.y = a;
+    log.position.y = 0.1 + (i % 2) * 0.09;
+    g.add(log);
+  }
+  // Glühendes Glutbett
+  const glow = new THREE.Mesh(
+    new THREE.SphereGeometry(0.32, 14, 10),
+    new THREE.MeshBasicMaterial({ color: 0xff5a1a }),
+  );
+  glow.scale.set(1.2, 0.35, 1.2);
+  glow.position.y = 0.12;
+  g.add(glow);
+
+  // Geschichtete Flammen (animiert in World.animate)
+  const flames: THREE.Mesh[] = [];
+  const specs: [number, number, number, number, number, number][] = [
+    [0, 0.45, 0, 0.34, 0.88, 0xff4c12],
+    [0.14, 0.38, 0.08, 0.22, 0.62, 0xff6e1a],
+    [-0.14, 0.36, -0.09, 0.22, 0.58, 0xff7b1f],
+    [0, 0.42, 0, 0.21, 0.66, 0xffb830],
+    [0, 0.34, 0, 0.13, 0.42, 0xfff399],
+  ];
+  for (const [x, y, z, r, h, col] of specs) {
+    const geo = new THREE.ConeGeometry(r, h, 8);
+    geo.translate(0, h * 0.35, 0);
+    const f = new THREE.Mesh(geo, new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.92 }));
+    f.position.set(x, y - h * 0.2, z);
+    f.userData = { baseY: f.position.y, phase: Math.random() * 6.28 };
+    g.add(f);
+    flames.push(f);
+  }
+
+  // Aufsteigende Funken
+  const embers: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const em = new THREE.Mesh(new THREE.SphereGeometry(0.04, 6, 5), new THREE.MeshBasicMaterial({ color: i % 2 ? 0xffdd55 : 0xff7722 }));
+    em.userData = { phase: i * 0.25, ang: i * 1.7 };
+    g.add(em);
+    embers.push(em);
+  }
+
+  // Warmes Lagerfeuer-Licht
+  const light = new THREE.PointLight(0xff8c33, 3.2, 11, 1.6);
+  light.position.set(0, 0.9, 0);
+  g.add(light);
+
+  g.userData = { flames, embers, light, campfire: true };
   return g;
 }
 

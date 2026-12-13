@@ -1,7 +1,7 @@
 /** Kleine synthetische Geräusche (Web Audio, keine Samples). */
 export type Sfx =
   | 'swing' | 'hit' | 'slime' | 'chop' | 'treefall' | 'dig' | 'treasure' | 'chest' | 'jump' | 'land'
-  | 'coin' | 'place' | 'pickup' | 'portal' | 'discover' | 'door' | 'buy' | 'equip' | 'nope' | 'correct';
+  | 'coin' | 'place' | 'pickup' | 'portal' | 'discover' | 'door' | 'buy' | 'equip' | 'nope' | 'correct' | 'ignite';
 
 let ctx: AudioContext | null = null;
 let noise: AudioBuffer | null = null;
@@ -135,6 +135,12 @@ export function sfx(name: Sfx): void {
     case 'correct':
       tone(c, t, 784, 784, { d: 0.14, v: 0.16 }, 'triangle');
       tone(c, t + 0.1, 1175, 1175, { d: 0.3, v: 0.16 }, 'triangle');
+      break;
+    case 'ignite':
+      // Funke + warmes Aufflammen und Knistern
+      tone(c, t, 2200, 900, { d: 0.06, v: 0.22 }, 'triangle');
+      hiss(c, t + 0.04, 300, 1400, { a: 0.08, d: 0.45, v: 0.32 }, 0.9);
+      hiss(c, t + 0.22, 1800, 600, { a: 0.04, d: 0.35, v: 0.18 }, 2.5);
       break;
   }
 }

@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { kindsFor, makeChoices, makeTask } from './generator';
 import { newProfile, nextTask, normalizeProfile, recordResult } from './adaptive';
 import { gapHintSteps, hintSteps } from './hints';
-import { biomeAt } from './layout';
+import { FAINT_SPAWN, biomeAt, villageOf } from './layout';
 import { balance, changeDue, coinBreakdown, moneyChoices, sellBatch } from './money';
 import { addItem, moveItem, pickUp, place, rupeeReward } from './shop';
 import { MAX_LEVEL, OPS } from './types';
@@ -152,6 +152,28 @@ describe('Rubine und Shop', () => {
     expect(biomeAt(10, 10)).toBe('div');
     expect(biomeAt(1, -10, 'add')).toBe('add');
     expect(biomeAt(4, -10, 'add')).toBe('sub');
+  });
+
+  it('Sternverlust-Respawn liegt im Plus-Wald direkt bei einer Mathe-Aufgabe', () => {
+    expect(biomeAt(FAINT_SPAWN.x, FAINT_SPAWN.z)).toBe('add');
+    const calc = villageOf('add').stations.find((s) => s.id === 'calc')!;
+    const dist = Math.hypot(FAINT_SPAWN.x - calc.x, FAINT_SPAWN.z - calc.z);
+    expect(dist).toBeGreaterThan(1.3);
+    expect(dist).toBeLessThanOrEqual(2.5);
+  });
+
+  it('Holz ablegen, als Lagerfeuer speichern und wieder einsammeln', () => {
+    const p = newProfile('x', 'T', '🦊');
+    addItem(p.inventory, 'wood', 2);
+    const b = place(p, 'wood', -25, -25, 0)!;
+    expect(p.inventory.wood).toBe(1);
+    b.lit = true;
+    const loaded = normalizeProfile(JSON.parse(JSON.stringify(p)));
+    expect(loaded.built[0].item).toBe('wood');
+    expect(loaded.built[0].lit).toBe(true);
+    expect(pickUp(loaded, loaded.built[0].uid)).not.toBeNull();
+    expect(loaded.inventory.wood).toBe(2);
+    expect(loaded.built.length).toBe(0);
   });
 });
 

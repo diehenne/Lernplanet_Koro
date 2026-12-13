@@ -15,6 +15,7 @@ import { musicOn, setMusic, setTheme, sfxLoss, startMusic, type Theme } from './
 import { setSpeech, speak, speechOn } from './ui/speech';
 import { openTrade } from './ui/trade';
 import { openTalk } from './ui/riddle';
+import { openCampfire } from './ui/campfire';
 import { runEnglishRound, speakEnglish } from './ui/english';
 import { areaLevel } from './core/riddles';
 import { runSudoku } from './ui/sudoku';
@@ -26,12 +27,13 @@ import { ENGLISH_KINDS } from './core/riddles';
 const ui = document.getElementById('ui')!;
 const canvas = document.getElementById('scene') as HTMLCanvasElement;
 
-ui.innerHTML = `<div id="screen"></div><div id="overlay"></div><div id="toast" class="hidden"></div><div id="hurt"></div><canvas id="minimap" width="120" height="120"></canvas>
+ui.innerHTML = `<div id="screen"></div><div id="overlay"></div><div id="toast" class="hidden"></div><div id="star-warn"></div><div id="hurt"></div><canvas id="minimap" width="120" height="120"></canvas>
   <div id="joystick"><div class="knob"></div></div>`;
 const screen = document.getElementById('screen')!;
 installFit();
 const overlay = document.getElementById('overlay')!;
 const toastEl = document.getElementById('toast')!;
+const starWarnEl = document.getElementById('star-warn')!;
 const GEM = '<span class="gem"></span>';
 
 const input = createInput(document.getElementById('joystick')!);
@@ -44,7 +46,7 @@ let inGame = false;
 const save = () => saveProfiles(profiles);
 
 const TOOLS = ['shovel', 'axe', 'sword'];
-const ACTION_ICON: Record<Exclude<ActionKind, null>, string> = { place: '📍', open: '🧰', sword: '🗡️', axe: '🪓', shovel: '⛏️', talk: '💬' };
+const ACTION_ICON: Record<Exclude<ActionKind, null>, string> = { place: '📍', open: '🧰', sword: '🗡️', axe: '🪓', shovel: '⛏️', talk: '💬', ignite: '🔥', fire: '🔥' };
 
 let toastTimer: number | undefined;
 function toast(text: string): void {
@@ -59,6 +61,7 @@ const modalOpen = (): boolean => !!overlay.querySelector('.panel:not(.speech)');
 function showStart(): void {
   inGame = false;
   world.paused = true;
+  syncWarnOverlay();
   overlay.innerHTML = '';
   const cards = profiles
     .map(
@@ -163,6 +166,7 @@ function mapRGB(x: number, z: number): [number, number, number] {
 
 function showRegions(): void {
   world.paused = true;
+  syncWarnOverlay();
   overlay.innerHTML = '';
   const p = current!;
   const cards = OPS.map((op) => {
@@ -198,8 +202,8 @@ function showRegions(): void {
     }),
   );
   const resume = (): void => {
-    hud();
     world.paused = false;
+    hud();
   };
   document.getElementById('resume')?.addEventListener('click', resume);
   document.getElementById('resume2')?.addEventListener('click', resume);
@@ -262,6 +266,15 @@ function drawMinimap(): void {
     g.arc(dx, dy, 3, 0, 7);
     g.fill();
   }
+  for (const b of current!.built) {
+    if (b.item !== 'wood' || !b.lit || b.x > 500) continue;
+    const dx = ((b.x - p.x) / (MINI_R * 2)) * mini.width + mini.width / 2, dy = ((b.z - p.z) / (MINI_R * 2)) * mini.height + mini.height / 2;
+    if (dx < 0 || dy < 0 || dx > mini.width || dy > mini.height) continue;
+    g.fillStyle = '#f97316';
+    g.beginPath();
+    g.arc(dx, dy, 3.5, 0, 7);
+    g.fill();
+  }
   // Blickrichtung des Helden
   g.save();
   g.translate(mini.width / 2, mini.height / 2);
@@ -280,6 +293,16 @@ function drawMinimap(): void {
 }
 setInterval(drawMinimap, 200);
 
+// Sterne sind Lebensenergie: ohne gelöste Aufgabe (egal welches Fach) schwinden sie
+const WARN_AT = 180;
+const LOSE_AT = WARN_AT + 15;
+let idle = 0;
+
+function syncWarnOverlay(): void {
+  const warn = !!current && inGame && !world.paused && !world.inside && idle >= WARN_AT;
+  starWarnEl.classList.toggle('on', warn);
+}
+
 function updateHud(): void {
   const p = current!;
   const s = document.getElementById('stars');
@@ -291,6 +314,7 @@ function updateHud(): void {
   }
   if (r) r.innerHTML = `${GEM} ${balance(p)}`;
   if (t) t.textContent = p.tool ? itemById(p.tool).emoji : '✋';
+  syncWarnOverlay();
 }
 
 function setRegionChip(): void {
@@ -397,8 +421,8 @@ function enterWorld(where: string): void {
   const isMath = (OPS as string[]).includes(where);
   if (isMath) region = where as Op;
   setTheme(isMath ? (where as Op) : where === 'hub' ? 'add' : (where as Theme));
-  hud();
   world.paused = false;
+  hud();
   say(where === 'hub' ? de.welcomeHub : isMath ? de.welcome[where as Op] : de.areas[where].welcome);
 }
 
@@ -409,6 +433,7 @@ const MAP_CH = (Z1 - Z0) * MAP_S;
 /** Weltkarte mit entdeckten Feldern und Orten. */
 function showMap(): void {
   world.paused = true;
+  syncWarnOverlay();
   const p = current!;
   overlay.innerHTML = `<div class="panel center"><h2>🗺️ ${de.map.title}</h2><div id="mapwrap" style="border-radius:12px"><canvas id="mapc" width="${MAP_CW}" height="${MAP_CH}" style="width:100%;max-width:560px;height:auto;display:block;margin:auto"></canvas></div>
     <p class="hint">${de.map.legend} · 🔺 Du</p><div><button class="alt" id="resume">▶ ${de.resume}</button><button id="travel">${de.map.travel}</button><button class="alt" id="quit">🚪 ${de.save.quit}</button></div>
@@ -448,6 +473,7 @@ function showMap(): void {
     dot(v.chest.x, v.chest.z, '#a855f7');
   }
   for (const st of allStations()) dot(st.x, st.z, st.id === 'shop' ? '#3b82f6' : st.id === 'dog' ? '#fb923c' : st.id === 'portal' ? '#c084fc' : '#facc15', st.id === 'portal' ? 5 : 3);
+  for (const b of p.built) if (b.item === 'wood' && b.lit && b.x < 500) dot(b.x, b.z, '#f97316', 3.5);
   {
     const hx = mx(heroP.x), hy = mz(heroP.z);
     const glow = g.createRadialGradient(hx, hy, 4, hx, hy, 34);
@@ -485,6 +511,7 @@ function showMap(): void {
 /** Weltportal: Ziele sind der Marktplatz und alle entdeckten Bereiche. */
 function showPortal(): void {
   world.paused = true;
+  syncWarnOverlay();
   const h = world.hero.position;
   const near = (sp: { x: number; z: number }): boolean => Math.hypot(h.x - sp.x, h.z - sp.z) < 30;
   const dests = [
@@ -505,8 +532,8 @@ function showPortal(): void {
 
 function closeModal(): void {
   overlay.innerHTML = '';
-  updateHud();
   world.paused = false;
+  updateHud();
 }
 
 function equip(id: string | null): void {
@@ -527,6 +554,7 @@ function command(c: Cmd): void {
     if (modalOpen()) return;
     world.cancelPlacing();
     world.paused = true;
+    syncWarnOverlay();
     openInventory({
       root: overlay,
       profile: current,
@@ -580,10 +608,12 @@ world.onIsland = (id) => {
 world.onHouse = (inside) => {
   setTheme(inside ? 'house' : ((world.areaId as Theme | null) ?? region));
   setRegionChip();
+  syncWarnOverlay();
   if (inside) say(de.houseWelcome, 3500);
 };
 world.onChest = (id) => {
   world.paused = true;
+  syncWarnOverlay();
   openChest({ root: overlay, profile: current!, chestId: id, save, onClose: closeModal });
 };
 
@@ -605,6 +635,7 @@ world.onArea = (id) => {
 world.onStation = (s) => {
   if (!current) return;
   world.paused = true;
+  syncWarnOverlay();
   if (s.id === 'shop') {
     openTrade({ root: overlay, profile: current, save, onChange: updateHud, onClose: closeModal });
     return;
@@ -687,7 +718,15 @@ world.onStation = (s) => {
 world.onTalk = (kid) => {
   if (!current) return;
   world.paused = true;
+  syncWarnOverlay();
   openTalk({ root: overlay, profile: current, kid, save, onChange: () => { idle = 0; updateHud(); }, onClose: closeModal });
+};
+
+world.onFire = () => {
+  if (!current) return;
+  world.paused = true;
+  syncWarnOverlay();
+  openCampfire({ root: overlay, profile: current, op: region, save, onChange: () => { idle = 0; updateHud(); }, onClose: closeModal });
 };
 
 world.onHurt = () => {
@@ -699,10 +738,7 @@ world.onHurt = () => {
   toast(de.notice.slimeHit);
 };
 
-// Sterne sind Lebensenergie: ohne gelöste Aufgabe (egal welches Fach) schwinden sie
-const WARN_AT = 180;
-const LOSE_AT = WARN_AT + 15;
-let idle = 0;
+// Sterne sind Lebensenergie: jede Sekunde prüfen
 setInterval(() => {
   if (!current || !inGame || world.paused || world.inside) return;
   idle++;
@@ -718,7 +754,7 @@ setInterval(() => {
     if (current.stars <= 0) {
       current.stars = 3;
       idle = 0;
-      world.teleportTo('hub');
+      world.teleportTo('faint');
       say(de.faint, 9000, true);
     }
     save();

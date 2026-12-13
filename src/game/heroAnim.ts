@@ -142,8 +142,8 @@ export class HeroAnimator {
     this.action = { kind, t: 0, dur, dir, fxFired: false, pos: pos.clone(), yaw };
   }
 
-  spawnWoodChips(x: number, y: number, z: number): void {
-    const colors = [0xb97a3e, 0xd8a86a, 0x8a5a2b, 0x58b848];
+  spawnWoodChips(x: number, y: number, z: number, cactus = false): void {
+    const colors = cactus ? [0x4f9e5a, 0x6cc26e, 0x3b7f44, 0xff6b9a] : [0xb97a3e, 0xd8a86a, 0x8a5a2b, 0x58b848];
     for (let i = 0; i < 12; i++) {
       const a = Math.random() * Math.PI * 2;
       const spd = 1.8 + Math.random() * 2.8;

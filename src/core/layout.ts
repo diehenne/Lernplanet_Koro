@@ -46,6 +46,8 @@ export function villageOf(op: Op) {
 }
 
 export const HUB_SPAWN = { x: 0, z: 4 };
+/** Nach Sternverlust: im Plus-Wald direkt vor der ersten Mathe-Aufgabe (Rechenstein). */
+export const FAINT_SPAWN = { x: BIOME_CENTER.add.x - 8, z: BIOME_CENTER.add.z };
 
 type Pt = { x: number; z: number };
 const sgn = (v: number) => (v < 0 ? -1 : 1);

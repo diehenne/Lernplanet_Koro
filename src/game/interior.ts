@@ -8,7 +8,7 @@ export interface Obstacle {
   z: number;
   r: number;
   h: number;
-  kind?: 'tree' | 'solid';
+  kind?: 'tree' | 'cactus' | 'solid';
   obj?: THREE.Object3D;
 }
 

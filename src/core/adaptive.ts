@@ -87,6 +87,7 @@ export function normalizeProfile(p: Partial<Profile>): Profile {
       x: (b.x ?? 0) + (legacy ? c.x : 0),
       z: (b.z ?? 0) + (legacy ? c.z : 0),
       ry: b.ry ?? 0,
+      ...(b.lit ? { lit: true } : {}),
     });
     base.nextUid = Math.max(base.nextUid, base.built[base.built.length - 1].uid + 1);
   }
