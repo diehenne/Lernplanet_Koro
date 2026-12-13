@@ -116,8 +116,17 @@ function eyeBall(r: number, color: number): THREE.Mesh {
 }
 
 export interface HeroParts {
+  body: THREE.Group;
+  torso: THREE.Group;
+  head: THREE.Group;
   legs: THREE.Object3D[];
+  knees: THREE.Object3D[];
   arms: THREE.Object3D[];
+  elbows: THREE.Object3D[];
+  hand: THREE.Group;
+  tail: THREE.Object3D | null;
+  cape: THREE.Object3D;
+  eyes: THREE.Object3D[];
   acc: Record<string, THREE.Object3D>;
 }
 
@@ -134,16 +143,18 @@ const ANIMALS: Record<string, AnimalLook> = {
 };
 
 /** Baut Gesicht und Ohren des gewählten Tiers an den Kopf; gibt ggf. einen Schwanz für den Körper zurück. */
-function buildAnimalHead(avatar: string, head: THREE.Group, a: AnimalLook): THREE.Object3D | null {
+function buildAnimalHead(avatar: string, head: THREE.Group, a: AnimalLook, eyeList: THREE.Object3D[]): THREE.Object3D | null {
   const eyes = (y = 0.03, spread = 0.15, r = 0.085) => {
     for (const s of [-1, 1]) {
       const eye = eyeBall(r, 0xffffff);
       eye.scale.set(0.9, 1.2, 0.5);
+      eye.userData.baseSy = 1.2;
       eye.position.set(s * spread, y, 0.34);
       const iris = eyeBall(r * 0.62, 0x1d130c);
       iris.position.set(0, 0, 0.05);
       eye.add(iris);
       head.add(eye);
+      eyeList.push(eye);
     }
   };
   const cheeks = () => {
@@ -184,11 +195,13 @@ function buildAnimalHead(avatar: string, head: THREE.Group, a: AnimalLook): THRE
       for (const s of [-1, 1]) {
         head.add(at(mesh(new THREE.SphereGeometry(0.13, 20, 16), a.fur), s * 0.17, 0.36, 0.12));
         const eye = eyeBall(0.095, 0xffffff);
+        eye.userData.baseSy = 1;
         eye.position.set(s * 0.17, 0.38, 0.2);
         const iris = eyeBall(0.055, 0x1d130c);
         iris.position.set(0, 0, 0.07);
         eye.add(iris);
         head.add(eye);
+        eyeList.push(eye);
         head.add(at(mesh(new THREE.SphereGeometry(0.06, 14, 12), 0xf2a08c), s * 0.27, -0.1, 0.27));
         head.add(at(mesh(new THREE.SphereGeometry(0.018, 8, 8), a.dark), s * 0.05, 0.1, 0.38));
       }
@@ -203,11 +216,13 @@ function buildAnimalHead(avatar: string, head: THREE.Group, a: AnimalLook): THRE
         ear(s, 0.24, 0.36, 0.45, new THREE.ConeGeometry(0.1, 0.24, 14), a.dark);
         head.add(at(ellipsoid(0.17, 1, 1, 0.5, a.light), s * 0.16, 0.04, 0.33));
         const eye = eyeBall(0.1, 0xffe27a);
+        eye.userData.baseSy = 1;
         eye.position.set(s * 0.16, 0.04, 0.38);
         const iris = eyeBall(0.055, 0x1d130c);
         iris.position.set(0, 0, 0.09);
         eye.add(iris);
         head.add(eye);
+        eyeList.push(eye);
       }
       const beak = at(mesh(new THREE.ConeGeometry(0.06, 0.13, 12), 0xf2a02a), 0, -0.08, 0.42);
       beak.rotation.x = Math.PI / 2;
@@ -242,49 +257,89 @@ function buildAnimalHead(avatar: string, head: THREE.Group, a: AnimalLook): THRE
 /** Tierkind-Entdecker: das gewählte Tier mit Kapuzenjacke, Rucksack, Schal und Turnschuhen. */
 export function createHero(avatar = '🦊'): THREE.Group & { userData: HeroParts } {
   const g = new THREE.Group() as THREE.Group & { userData: HeroParts };
+  const body = new THREE.Group();
+  g.add(body);
   const look = ANIMALS[avatar] ?? ANIMALS['🦊'];
   const skin = look.fur, jacket = DEFAULT_COLORS.tunic, pants = 0x3d4f8c, shoes = 0xf2f2f2;
   const legs: THREE.Object3D[] = [];
+  const knees: THREE.Object3D[] = [];
   const arms: THREE.Object3D[] = [];
+  const elbows: THREE.Object3D[] = [];
+  const eyeList: THREE.Object3D[] = [];
   const slot = <T extends THREE.Object3D>(o: T, name: string): T => {
     o.userData.slot = name;
     return o;
   };
 
+  // Beine mit Hüft- und Kniegelenk
   for (const s of [-1, 1]) {
     const leg = new THREE.Group();
     leg.position.set(s * 0.16, 0.5, 0);
-    leg.add(at(mesh(new THREE.CapsuleGeometry(0.11, 0.3, 8, 20), pants), 0, -0.22, 0));
-    leg.add(at(ellipsoid(0.15, 0.95, 0.72, 1.4, shoes), 0, -0.45, 0.06));
-    leg.add(at(ellipsoid(0.145, 1.02, 0.2, 1.5, 0xc9c2b4), 0, -0.53, 0.07));
-    leg.add(at(ellipsoid(0.08, 1.25, 0.8, 0.9, 0xe8546b), 0, -0.45, 0.2));
-    g.add(leg);
+    leg.add(at(mesh(new THREE.CapsuleGeometry(0.11, 0.14, 8, 20), pants), 0, -0.12, 0));
+    const knee = new THREE.Group();
+    knee.position.set(0, -0.24, 0);
+    knee.add(at(mesh(new THREE.CapsuleGeometry(0.1, 0.13, 8, 20), pants), 0, -0.1, 0));
+    knee.add(at(ellipsoid(0.15, 0.95, 0.72, 1.4, shoes), 0, -0.21, 0.06));
+    knee.add(at(ellipsoid(0.145, 1.02, 0.2, 1.5, 0xc9c2b4), 0, -0.29, 0.07));
+    knee.add(at(ellipsoid(0.08, 1.25, 0.8, 0.9, 0xe8546b), 0, -0.21, 0.2));
+    leg.add(knee);
+    body.add(leg);
     legs.push(leg);
-
-    const arm = new THREE.Group();
-    arm.position.set(s * 0.36, 1.0, 0);
-    arm.add(slot(at(mesh(new THREE.CapsuleGeometry(0.085, 0.2, 8, 16), jacket), 0, -0.14, 0), 'tunic'));
-    arm.add(at(mesh(new THREE.SphereGeometry(0.09, 20, 16), skin), 0, -0.34, 0));
-    g.add(arm);
-    arms.push(arm);
+    knees.push(knee);
   }
 
-  // Rumpf: weich gerundete Kapuzenjacke mit Saum
-  const prof = [[0.0, 0.5], [0.33, 0.5], [0.39, 0.56], [0.36, 0.74], [0.3, 0.9], [0.32, 1.02], [0.2, 1.12], [0.1, 1.15], [0.0, 1.15]];
-  g.add(slot(mesh(new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 40), jacket), 'tunic'));
-  g.add(at(ellipsoid(0.17, 1.2, 0.75, 0.3, 0xf2f2f2), 0, 0.68, 0.34));
+  // Oberkörper (Drehpunkt an der Hüfte, y = 0.5)
+  const torso = new THREE.Group();
+  torso.position.y = 0.5;
+  body.add(torso);
+
+  // Arme mit Schulter- und Ellbogengelenk
+  let hand!: THREE.Group;
+  for (const s of [-1, 1]) {
+    const arm = new THREE.Group();
+    arm.position.set(s * 0.36, 0.5, 0);
+    arm.add(slot(at(mesh(new THREE.CapsuleGeometry(0.085, 0.1, 8, 16), jacket), 0, -0.09, 0), 'tunic'));
+    const elbow = new THREE.Group();
+    elbow.position.set(0, -0.18, 0);
+    elbow.add(slot(at(mesh(new THREE.CapsuleGeometry(0.078, 0.08, 8, 16), jacket), 0, -0.06, 0), 'tunic'));
+    elbow.add(at(mesh(new THREE.SphereGeometry(0.09, 20, 16), skin), 0, -0.16, 0));
+    if (s === 1) {
+      hand = new THREE.Group();
+      hand.position.set(0, -0.16, 0.02);
+      elbow.add(hand);
+    }
+    arm.add(elbow);
+    torso.add(arm);
+    arms.push(arm);
+    elbows.push(elbow);
+  }
+
+  // Rumpf: weich gerundete Kapuzenjacke mit Saum (relativ zu torso bei y = 0.5)
+  const prof = [[0.0, 0.0], [0.33, 0.0], [0.39, 0.06], [0.36, 0.24], [0.3, 0.4], [0.32, 0.52], [0.2, 0.62], [0.1, 0.65], [0.0, 0.65]];
+  torso.add(slot(mesh(new THREE.LatheGeometry(prof.map(([x, y]) => new THREE.Vector2(x, y)), 40), jacket), 'tunic'));
+  torso.add(at(ellipsoid(0.17, 1.2, 0.75, 0.3, 0xf2f2f2), 0, 0.18, 0.34));
   // Schal
   const scarf = mesh(new THREE.TorusGeometry(0.2, 0.07, 14, 32), 0xe8546b);
   scarf.rotation.x = Math.PI / 2;
-  scarf.position.y = 1.14;
-  g.add(scarf);
-  g.add(at(ellipsoid(0.07, 1, 2.2, 0.6, 0xe8546b), 0.12, 0.98, 0.2));
+  scarf.position.y = 0.64;
+  torso.add(scarf);
+  torso.add(at(ellipsoid(0.07, 1, 2.2, 0.6, 0xe8546b), 0.12, 0.48, 0.2));
 
   const head = new THREE.Group();
-  head.position.y = 1.42;
+  head.position.y = 0.92;
   head.add(mesh(new THREE.SphereGeometry(0.4, 40, 32), skin));
-  const tail = buildAnimalHead(avatar, head, look);
-  if (tail) g.add(tail);
+  const rawTail = buildAnimalHead(avatar, head, look, eyeList);
+  let tail: THREE.Object3D | null = null;
+  if (rawTail) {
+    const tailPivot = new THREE.Group();
+    tailPivot.position.set(0, 0.06, -0.36);
+    rawTail.position.x += 0;
+    rawTail.position.y -= 0.56;
+    rawTail.position.z += 0.36;
+    tailPivot.add(rawTail);
+    torso.add(tailPivot);
+    tail = tailPivot;
+  }
   // Mütze (nur über den Shop): runde Bommelmütze mit Umschlag
   const dome = slot(mesh(new THREE.SphereGeometry(0.45, 36, 24, 0, Math.PI * 2, 0, Math.PI * 0.46), DEFAULT_COLORS.cap), 'cap');
   dome.position.set(0, 0.1, -0.02);
@@ -298,12 +353,12 @@ export function createHero(avatar = '🦊'): THREE.Group & { userData: HeroParts
   pom.userData.hat = true;
   head.add(pom);
   head.children.forEach((c) => { if (c.userData.slot === 'cap' || c.userData.hat) c.visible = false; });
-  g.add(head);
+  torso.add(head);
 
   // Rucksack
-  g.add(at(ellipsoid(0.26, 1, 1.25, 0.8, 0xe8a23d), 0, 0.85, -0.36));
-  g.add(at(ellipsoid(0.14, 1, 0.8, 0.5, 0xc7821f), 0, 0.72, -0.5));
-  for (const s of [-1, 1]) g.add(at(mesh(new THREE.BoxGeometry(0.05, 0.5, 0.05), 0xc7821f), s * 0.16, 0.9, 0.26));
+  torso.add(at(ellipsoid(0.26, 1, 1.25, 0.8, 0xe8a23d), 0, 0.35, -0.36));
+  torso.add(at(ellipsoid(0.14, 1, 0.8, 0.5, 0xc7821f), 0, 0.22, -0.5));
+  for (const s of [-1, 1]) torso.add(at(mesh(new THREE.BoxGeometry(0.05, 0.5, 0.05), 0xc7821f), s * 0.16, 0.4, 0.26));
 
   const crown = new THREE.Group();
   crown.add(at(mesh(new THREE.CylinderGeometry(0.27, 0.3, 0.14, 28), 0xffc83a), 0, 0.44, 0.02));
@@ -319,15 +374,18 @@ export function createHero(avatar = '🦊'): THREE.Group & { userData: HeroParts
     glasses.add(at(lens, s * 0.15, 0.02, 0.41));
   }
   glasses.add(at(mesh(new THREE.BoxGeometry(0.1, 0.03, 0.03), 0x1a1a22), 0, 0.03, 0.42));
-  const cape = mesh(new THREE.BoxGeometry(0.7, 0.95, 0.05), 0xd8443a);
-  cape.position.set(0, 0.78, -0.62);
-  cape.rotation.x = 0.12;
+  const capePivot = new THREE.Group();
+  capePivot.position.set(0, 0.62, -0.42);
+  const capeMesh = mesh(new THREE.BoxGeometry(0.7, 0.95, 0.05), 0xd8443a);
+  capeMesh.position.set(0, -0.34, -0.2);
+  capeMesh.rotation.x = 0.12;
+  capePivot.add(capeMesh);
   head.add(crown, glasses);
-  g.add(cape);
-  const acc = { 'acc-crown': crown, 'acc-glasses': glasses, 'acc-cape': cape };
+  torso.add(capePivot);
+  const acc = { 'acc-crown': crown, 'acc-glasses': glasses, 'acc-cape': capePivot };
   Object.values(acc).forEach((a) => (a.visible = false));
 
-  g.userData = { legs, arms, acc };
+  g.userData = { body, torso, head, legs, knees, arms, elbows, hand, tail, cape: capePivot, eyes: eyeList, acc };
   return outline(g);
 }
 
@@ -511,7 +569,7 @@ export function createTool(id: string): THREE.Group {
     g.add(at(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.22, 12), wood), 0, 0, 0));
   } else if (id === 'axe') {
     g.add(at(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.85, 12), wood), 0, 0.35, 0));
-    g.add(at(mesh(new THREE.BoxGeometry(0.34, 0.24, 0.05), steel), 0.15, 0.72, 0));
+    g.add(at(mesh(new THREE.BoxGeometry(0.05, 0.24, 0.34), steel), 0, 0.72, 0.14));
   } else {
     g.add(at(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.85, 12), wood), 0, 0.35, 0));
     g.add(at(mesh(new THREE.BoxGeometry(0.26, 0.3, 0.04), steel), 0, 0.85, 0));

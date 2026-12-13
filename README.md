@@ -6,6 +6,13 @@ Konzept und Spielregeln: [KONZEPT.md](./KONZEPT.md).
 ## Jetzt spielen
 👉 **https://diehenne.github.io/Lernplanet_Koro/** – direkt im Browser (iPad, iPhone, Android, PC), ohne Installation.
 
+### Auf Android als App installieren
+1. Den Link oben in Chrome auf dem Android-Gerät öffnen.
+2. Im Menü **⋮** auf **Installieren und Verknüpfung erstellen** und anschließend auf **Installieren** oder **Verknüpfung erstellen** tippen. Bei anderen Chrome-Versionen kann die Option auch **App installieren** oder **Zum Startbildschirm hinzufügen** heißen.
+3. Lernplanet Koro anschließend über das Symbol auf dem Startbildschirm öffnen.
+
+Das Spiel benötigt eine Internetverbindung; eine Offline-Funktion ist derzeit nicht eingerichtet.
+
 ## Start
 ```
 npm install

@@ -19,6 +19,7 @@ import { createFlower, createBush, createLantern, createBunting } from './nature
 import { PostFX } from './post';
 import { Grass } from './grass';
 import { buildInterior, type Interior, type Obstacle } from './interior';
+import { HeroAnimator } from './heroAnim';
 
 const SKY_TINT = new THREE.Color(0.62, 0.8, 1.15);
 export type { Station } from '../core/layout';
@@ -194,7 +195,7 @@ export class World {
   private t = 0;
   private frameNo = 0;
   private vy = 0;
-  private swing = 0;
+  private anim = new HeroAnimator();
   private invuln = 0;
   private knock = { x: 0, z: 0 };
   private toolObj: THREE.Object3D | null = null;
@@ -242,7 +243,7 @@ export class World {
 
     this.hero.position.set(HUB_SPAWN.x, 0, HUB_SPAWN.z);
     this.companion.position.set(HUB_SPAWN.x + 1.5, 0, HUB_SPAWN.z - 1);
-    this.scene.add(this.hero, this.companion);
+    this.scene.add(this.hero, this.companion, this.anim.fxGroup);
 
     this.buildMotes();
     this.buildSky();
@@ -951,11 +952,11 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
 
   setTool(id: string | null): void {
     this.profile.tool = id;
-    const hand = this.hero.userData.arms[1];
+    const hand = this.hero.userData.hand;
     if (this.toolObj) { hand.remove(this.toolObj); disposeTree(this.toolObj); this.toolObj = null; }
     if (id) {
       const t = createTool(id);
-      t.position.set(0, -0.34, 0.02);
+      t.position.set(0, 0, 0);
       t.rotation.x = 1.0;
       hand.add(t);
       this.toolObj = t;
@@ -1040,7 +1041,14 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
 
   command(c: Cmd): void {
     if (this.paused) return;
-    if (c === 'jump') { if (!this.air) { this.vy = JUMP_V; this.peak = this.hero.position.y; sfx('jump'); } }
+    if (c === 'jump') {
+      if (!this.air) {
+        this.vy = JUMP_V;
+        this.peak = this.hero.position.y;
+        sfx('jump');
+        this.anim.onJump(this.hero.position);
+      }
+    }
     else if (c === 'action') this.action();
     else if (c === 'pickup') this.pickupCmd();
     else if (c === 'rotate') { if (this.placing) { this.placing.ry += Math.PI / 2; } else this.onCommand(c); }
@@ -1194,7 +1202,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     if (talk) { this.onTalk(talk); return; }
     const tool = this.profile.tool;
     if (!tool) return this.notice(de.notice.noTool);
-    this.swing = 0.001;
+    this.anim.startAction(tool === 'sword' || tool === 'axe' ? tool : 'shovel', this.hero.position, this.hero.rotation.y);
     if (tool !== 'shovel') sfx('swing');
     if (tool === 'sword') this.hitEnemies();
     else if (tool === 'axe') this.chop();
@@ -1212,6 +1220,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       if (d > 2.4 || (dx * fx + dz * fz) / (d || 1) < -0.2) continue;
       e.hp -= 1;
       sfx('hit');
+      this.anim.spawnSparks(e.x, heightAt(e.x, e.z), e.z, e.hp <= 0 ? 0x66ff99 : 0xffe46b, e.hp <= 0 ? 16 : 9);
       e.kx = (dx / (d || 1)) * 6;
       e.kz = (dz / (d || 1)) * 6;
       if (e.hp <= 0) {
@@ -1240,6 +1249,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     this.decor = this.decor.filter((d) => d.obj !== best!.obj);
     const regrow: Regrow = { obj: best.obj, o: best, x: best.x, z: best.z, scale: best.obj.scale.x, t: 90, grow: 0 };
     this.falling.push({ obj: best.obj, t: 0, regrow });
+    this.anim.spawnWoodChips(best.x, heightAt(best.x, best.z), best.z);
     sfx('chop');
     setTimeout(() => sfx('treefall'), 250);
     addItem(this.profile.inventory, 'wood', 2);
@@ -1259,6 +1269,8 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       this.profile.found.push(spot.id);
       spot.obj.visible = false;
       this.dropHole(spot.x, spot.z);
+      this.anim.spawnDirt(spot.x, heightAt(spot.x, spot.z), spot.z);
+      this.anim.spawnSparks(spot.x, heightAt(spot.x, spot.z) + 0.3, spot.z, 0xffe066, 14);
       this.notice(de.notice.found(this.lootText(l)));
       this.onChange();
       return;
@@ -1266,6 +1278,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     const f = this.forward(1.3);
     const near = this.holes.find((h) => Math.hypot(h.position.x - f.x, h.position.z - f.z) < 1.0);
     if (near) {
+      this.anim.spawnDirt(near.position.x, near.position.y, near.position.z);
       this.holeGroup.remove(near);
       disposeTree(near);
       this.holes.splice(this.holes.indexOf(near), 1);
@@ -1273,6 +1286,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     }
     if (this.active().some((o) => o.h > 0.25 && Math.hypot(o.x - f.x, o.z - f.z) < o.r + 0.4)) return this.notice(de.notice.noSpace);
     this.dropHole(f.x, f.z);
+    this.anim.spawnDirt(f.x, heightAt(f.x, f.z), f.z);
   }
 
   private dropHole(x: number, z: number): void {
@@ -1315,6 +1329,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     const hero = this.hero;
     const p = hero.position;
     let moving = false;
+    let speedRatio = 1;
     const int = this.current();
 
     if (!this.paused && this.profile) {
@@ -1333,7 +1348,9 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         const uz = len > 0.05 ? -nx * sy - ny * cy : 0;
         // bergauf geht es langsamer (Klettern)
         const up = this.inside ? 0 : Math.max(0, (heightAt(p.x + ux * 0.3, p.z + uz * 0.3) - this.gy) / 0.3);
-        const speed = (run ? RUN : WALK) * Math.min(len, 1) * Math.max(0.45, 1 - 0.55 * up);
+        const slope = Math.max(0.45, 1 - 0.55 * up);
+        speedRatio = Math.min(len, 1) * slope;
+        const speed = (run ? RUN : WALK) * speedRatio;
         const vx = ux * speed * dt + kx * dt;
         const vz = uz * speed * dt + kz * dt;
         this.tryMove(p, vx, vz);
@@ -1344,7 +1361,10 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         this.collide(p);
         if (len > 0.05) {
           moving = true;
-          hero.rotation.y = Math.atan2(ux, uz);
+          const want = Math.atan2(ux, uz);
+          let d = want - hero.rotation.y;
+          d = Math.atan2(Math.sin(d), Math.cos(d));
+          hero.rotation.y += d * Math.min(1, dt * 18);
         }
       }
       if (int) {
@@ -1365,17 +1385,18 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         this.vy -= GRAVITY * dt;
         p.y += this.vy * dt;
         if (p.y <= g && this.vy <= 0) {
+          const drop = this.peak - g;
           p.y = g;
           this.vy = 0;
           this.air = false;
-          if (this.peak - g > 2.5) this.onNotice(de.notice.fell);
-          if (this.peak - g > 0.5) sfx('land');
+          this.anim.onLand(p, drop);
+          if (drop > 2.5) this.onNotice(de.notice.fell);
+          if (drop > 0.5) sfx('land');
           this.peak = g;
         }
       } else {
         p.y = g;
         this.peak = g;
-        if (moving) p.y = g + Math.abs(Math.sin(this.t * (run ? 16 : 12))) * 0.08;
       }
       this.revealMap(dt);
 
@@ -1384,7 +1405,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       this.updatePlacing();
     }
 
-    this.animate(dt, moving);
+    this.animate(dt, moving, speedRatio);
     this.updateEnvironment(dt);
     this.updateContext();
     this.post.render(dt);
@@ -1542,6 +1563,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       b.scale.y = 0.85 + Math.sin(this.t * 5 + e.hx) * 0.1;
       if (dh < 0.95 && this.invuln <= 0 && p.y - this.gy < 0.4) {
         this.invuln = 1.2;
+        this.anim.onHurt();
         this.onHurt();
         const k = dh || 1;
         this.knock.x = ((p.x - e.x) / k) * 9;
@@ -1570,22 +1592,18 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     });
   }
 
-  private animate(dt: number, moving: boolean): void {
+  private animate(dt: number, moving: boolean, speedRatio: number): void {
     for (const o of this.spinners) o.rotation.z += dt * 1.5;
     const hero = this.hero;
-    const { legs, arms } = hero.userData;
-    const rate = this.input.run ? 16 : 12;
-    const air = this.air;
-    const sw = air ? 0.9 : moving ? Math.sin(this.t * rate) * (this.input.run ? 0.95 : 0.7) : 0;
-    legs[0].rotation.x = air ? 0.5 : sw;
-    legs[1].rotation.x = air ? -0.4 : -sw;
-    arms[0].rotation.x = air ? -2.4 : -sw * 0.8;
-    arms[1].rotation.x = air ? -2.4 : this.toolObj ? -0.35 : sw * 0.8;
-    if (this.swing > 0) {
-      this.swing += dt / 0.35;
-      if (this.swing >= 1) this.swing = 0;
-      else arms[1].rotation.x = -0.35 - 1.5 * Math.sin(this.swing * Math.PI);
-    }
+    this.anim.update(dt, hero, {
+      moving,
+      run: this.input.run,
+      air: this.air,
+      vy: this.vy,
+      hasTool: !!this.toolObj,
+      t: this.t,
+      speedRatio,
+    });
     // Hündchen umkreist die Hauptfigur nur, solange diese läuft, und läuft immer vorwärts
     const hv = Math.hypot(hero.position.x - this.heroPrev.x, hero.position.z - this.heroPrev.z) / Math.max(dt, 1e-3);
     this.heroPrev.copy(hero.position);
@@ -1614,10 +1632,13 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       this.companion.rotation.y += d * Math.min(1, dt * 12);
     }
     const pupMoving = speed > 0.3;
-    this.companion.position.y = heightAt(this.companion.position.x, this.companion.position.z);
-    const run = pupMoving ? Math.sin(this.t * 14) * 0.7 : 0;
+    const pupBounce = pupMoving ? Math.abs(Math.sin(this.t * 14)) * 0.11 : 0;
+    this.companion.position.y = heightAt(this.companion.position.x, this.companion.position.z) + pupBounce;
+    this.companion.rotation.x = pupMoving ? Math.sin(this.t * 14) * 0.08 : 0;
+    const run = pupMoving ? Math.sin(this.t * 14) * 0.78 : 0;
     this.companion.userData.legs.forEach((l: THREE.Object3D, i: number) => (l.rotation.x = i === 0 || i === 3 ? run : -run));
-    this.companion.userData.tail.rotation.y = Math.sin(this.t * (pupMoving ? 12 : 4)) * (pupMoving ? 0.5 : 0.3);
+    this.companion.userData.tail.rotation.y = Math.sin(this.t * (pupMoving ? 14 : 4)) * (pupMoving ? 0.55 : 0.3);
+    this.companion.userData.head.rotation.z = Math.sin(this.t * (pupMoving ? 7 : 1.8)) * (pupMoving ? 0.07 : 0.05);
     if (this.dog) {
       this.dog.userData.tail.rotation.y = Math.sin(this.t * 6) * 0.35;
       this.dog.userData.head.rotation.z = Math.sin(this.t * 1.3) * 0.08;
