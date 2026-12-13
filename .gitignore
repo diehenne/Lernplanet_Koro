@@ -3,3 +3,6 @@ dist
 .DS_Store
 *.local
 dist-single
+tools/.venv-tts
+tools/voice-samples
+tools/.cache/audio_qwen
