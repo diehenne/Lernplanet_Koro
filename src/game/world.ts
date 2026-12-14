@@ -18,19 +18,22 @@ import {
 import {
   createFlower, createBush, createLantern, createBunting,
   createRuinArch, createWoodBridge, createLookoutTower, createTreeStump, createWoodLog,
+  createFountain, createPortalGate,
 } from './nature';
 import { PostFX, isMobileOrTablet } from './post';
 import { Grass } from './grass';
 import { buildInterior, type Interior, type Obstacle } from './interior';
 import { HeroAnimator, type SurfaceKind } from './heroAnim';
-import { botwTime, applyTerrainBotwShader } from './botwShader';
+import { botwTime, botwNight, applyTerrainBotwShader } from './botwShader';
 import { ensureAvatarModel, onModelsReady, preloadModels } from './models';
 import { PONDS, WaterSystem, waterSurfaceAt } from './water';
 import { WildlifeAndHorizon } from './wildlife';
+import { WeatherAndLife } from './weather';
+import { ambient } from '../ui/ambient';
 
 const SKY_TINT = new THREE.Color(0.48, 0.72, 1.18);
 export type { Station } from '../core/layout';
-export type ActionKind = 'place' | 'open' | 'talk' | 'fire' | 'ignite' | 'sword' | 'axe' | 'shovel' | null;
+export type ActionKind = 'place' | 'open' | 'talk' | 'fire' | 'ignite' | 'sword' | 'axe' | 'shovel' | 'bow' | null;
 export interface Ctx {
   action: ActionKind;
   pickup: boolean;
@@ -54,9 +57,9 @@ const WALK = 5;
 const RUN = 9;
 const JUMP_V = 7.8;
 const GRAVITY = 22;
-const HERO_R = 0.4;
+const HERO_R = 0.46;
 const CULL = 86;
-const BUILD_R: Record<string, number> = { flower: 0.2, fence: 0.7, bush: 0.5, lantern: 0.3, tree: 0.6, flag: 0.3, chest: 0.55, statue: 0.5, fountain: 1.1, house: 1.3, wood: 0.55 };
+const BUILD_R: Record<string, number> = { flower: 0.2, fence: 0.7, bush: 0.5, lantern: 0.35, tree: 0.65, flag: 0.3, chest: 0.6, statue: 0.55, fountain: 1.55, house: 1.78, wood: 0.55 };
 const BUILD_H: Record<string, number> = { flower: 0.3, fence: 0.8, bush: 0.7, lantern: 99, tree: 99, flag: 99, chest: 0.6, statue: 99, fountain: 99, house: 99, wood: 0.4 };
 const FIRE_SAFE_R = 8.5;
 const FIRE_FLEE_R = 9.5;
@@ -154,6 +157,24 @@ interface BouncingLog {
   t: number;
   bounces: number;
 }
+interface FlyingArrow {
+  obj: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  t: number;
+}
+interface TargetBalloon {
+  obj: THREE.Group;
+  x: number;
+  baseY: number;
+  z: number;
+  color: number;
+  respawn: number;
+}
 interface HouseDef {
   key: string;
   x: number;
@@ -232,6 +253,11 @@ export class World {
   private holes: THREE.Object3D[] = [];
   private falling: FallingTree[] = [];
   private logs: BouncingLog[] = [];
+  private arrows: FlyingArrow[] = [];
+  private targets: TargetBalloon[] = [];
+  private fountainJets: THREE.Mesh[] = [];
+  private nightLights: THREE.PointLight[] = [];
+  private nightAmount = 0;
   private regrow: Regrow[] = [];
   private gy = 0;
   private camYaw = 0;
@@ -284,10 +310,14 @@ export class World {
   private grass!: Grass;
   private water!: WaterSystem;
   private wildlife!: WildlifeAndHorizon;
+  private weather!: WeatherAndLife;
   private sunDir = new THREE.Vector3(0.45, 0.72, 0.38).normalize();
+  private moonDir = new THREE.Vector3(-0.45, 0.62, -0.38).normalize();
   private sunColNow = new THREE.Color(0xfff0d0);
   private goldenColor = new THREE.Color(0xffb466);
   private goldenSky = new THREE.Color(0xf6b984);
+  private nightSky = new THREE.Color(0x1b2b4e);
+  private moonColor = new THREE.Color(0xa6c4f5);
   private cullDist = CULL;
   private fogNear = 44;
   private fogFar = 112;
@@ -300,6 +330,8 @@ export class World {
     horizon: { value: new THREE.Color() },
     zenith: { value: new THREE.Color() },
     sunDir: { value: new THREE.Vector3(0.45, 0.72, 0.38).normalize() },
+    moonDir: { value: new THREE.Vector3(-0.45, 0.62, -0.38).normalize() },
+    night: { value: 0 },
   };
   private moteBase = new Float32Array(150 * 3);
 
@@ -363,6 +395,12 @@ export class World {
     this.scene.add(this.water.group);
     this.wildlife = new WildlifeAndHorizon(mobile);
     this.scene.add(this.wildlife.group);
+    this.weather = new WeatherAndLife(mobile);
+    for (const h of this.houses) {
+      this.weather.addChimney(h.x + 0.75, heightAt(h.x, h.z) + 3.25, h.z - 0.55);
+    }
+    this.scene.add(this.weather.group);
+    ambient.unlock();
     this.grass = new Grass(heightAt, (x, z, out) => {
       blend(x, z, (op) => new THREE.Color(THEMES[op].ground), out, 14);
       out.multiplyScalar(1.22);
@@ -421,7 +459,7 @@ export class World {
       depthWrite: false,
       fog: false,
       vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `uniform vec3 horizon; uniform vec3 zenith; uniform vec3 sunDir; uniform float time; varying vec3 vP;
+      fragmentShader: `uniform vec3 horizon; uniform vec3 zenith; uniform vec3 sunDir; uniform vec3 moonDir; uniform float time; uniform float night; varying vec3 vP;
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
@@ -429,22 +467,38 @@ export class World {
         void main(){
           vec3 d = normalize(vP);
           float h = clamp(d.y, 0.0, 1.0);
-          // Atmosphärischer BotW-Himmelsverlauf mit warmem Horizont-Dunst
+          // Atmosphärischer BotW-Himmelsverlauf (Tag + Goldene Stunde + Sternennacht!)
           vec3 col = mix(horizon, zenith, pow(h, 0.52));
           float haze = pow(1.0 - h, 4.0);
-          col = mix(col, mix(horizon, vec3(1.0, 0.96, 0.88), 0.35), haze * 0.55);
+          vec3 hazeTint = mix(vec3(1.0, 0.96, 0.88), vec3(0.28, 0.38, 0.62), night);
+          col = mix(col, mix(horizon, hazeTint, 0.35), haze * 0.55);
 
-          // Warme Sonne & weiche Korona
+          // Warme Sonne (tags) + leuchtender Silber-Mond (nachts)
           float sunAmt = max(0.0, dot(d, normalize(sunDir)));
-          col += vec3(1.0, 0.92, 0.72) * pow(sunAmt, 14.0) * 0.42;
-          col += vec3(1.0, 0.98, 0.90) * smoothstep(0.9965, 0.9992, sunAmt) * 1.4;
+          float dayVis = 1.0 - smoothstep(0.35, 0.85, night);
+          col += vec3(1.0, 0.92, 0.72) * pow(sunAmt, 14.0) * 0.42 * dayVis;
+          col += vec3(1.0, 0.98, 0.90) * smoothstep(0.9965, 0.9992, sunAmt) * 1.4 * dayVis;
 
-          // Zarte hohe Schleierwolken am fernen Himmel
+          float moonVis = smoothstep(0.22, 0.72, night);
+          if (moonVis > 0.01) {
+            float moonAmt = max(0.0, dot(d, normalize(moonDir)));
+            col += vec3(0.55, 0.72, 1.0) * pow(moonAmt, 18.0) * 0.32 * moonVis;
+            col += vec3(0.95, 0.97, 1.0) * smoothstep(0.9972, 0.9991, moonAmt) * 1.25 * moonVis;
+            // Funkelnder Sternenhimmel in der oberen Hemisphäre
+            vec2 starCell = floor(d.xz / (d.y + 0.38) * 65.0);
+            float starRand = hash(starCell);
+            float twinkle = 0.65 + 0.35 * sin(time * 2.4 + starRand * 40.0);
+            float star = step(0.9925, starRand) * smoothstep(0.14, 0.42, d.y) * twinkle * moonVis;
+            col += vec3(0.92, 0.96, 1.0) * star * 1.1;
+          }
+
+          // Zarte hohe Schleierwolken (abends warm, nachts sanft mondbeschienen)
           vec2 uv = d.xz / (d.y + 0.32) * 1.4 + vec2(time * 0.008, time * 0.003);
           float c = smoothstep(0.54, 0.82, fbm(uv));
           float fade = smoothstep(0.04, 0.28, d.y);
-          vec3 cloudLit = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.85), pow(sunAmt, 3.0) * 0.5);
-          col = mix(col, cloudLit, c * fade * 0.65);
+          vec3 cloudDay = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.85), pow(sunAmt, 3.0) * 0.5);
+          vec3 cloudCol = mix(cloudDay, vec3(0.32, 0.42, 0.62), night * 0.85);
+          col = mix(col, cloudCol, c * fade * (0.65 - night * 0.25));
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
@@ -517,15 +571,16 @@ export class World {
   }
 
   private updateShafts(): void {
-    const on = !this.inside && this.biome === 'add' && this.post.quality !== 'low';
+    const on = !this.inside && this.biome === 'add' && this.post.quality !== 'low' && this.nightAmount < 0.7;
     this.shafts.visible = on;
     if (!on) return;
     const hp = this.hero.position;
+    const dayFade = Math.max(0, 1 - this.nightAmount * 1.4);
     for (const m of this.shafts.children) {
       const a = m.userData.a as number;
       m.position.set(hp.x + Math.cos(a * 2.3) * 7, this.gy + 6, hp.z + Math.sin(a * 2.3) * 7 - 2);
       m.rotation.set(0, a, 0.35);
-      ((m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = 0.16 + Math.sin(this.t * 0.5 + a) * 0.05;
+      ((m as THREE.Mesh).material as THREE.MeshBasicMaterial).opacity = (0.16 + Math.sin(this.t * 0.5 + a) * 0.05) * dayFade;
     }
   }
 
@@ -534,9 +589,16 @@ export class World {
     this.skyU.time.value = this.t;
     this.skyU.horizon.value.copy(this.skyColor);
     this.skyU.zenith.value.copy(this.skyColor).multiply(SKY_TINT);
+    if (this.nightAmount > 0.01) {
+      this.skyU.zenith.value.lerp(this.tmp.setHex(0x0b1530), this.nightAmount * 0.85);
+    }
     if (this.clouds) {
       this.clouds.visible = !this.inside;
       const cx = this.camera.position.x, cz = this.camera.position.z;
+      const firstCloud = this.clouds.children[0]?.children[0] as THREE.Mesh | undefined;
+      if (firstCloud && firstCloud.material instanceof THREE.MeshBasicMaterial) {
+        firstCloud.material.color.setHex(0xffffff).lerp(this.tmp.setHex(0x5a7099), this.nightAmount * 0.78);
+      }
       for (const c of this.clouds.children) {
         const u = c.userData as { ox: number; oz: number; y: number; speed: number };
         const drift = ((u.ox + this.t * u.speed + 110) % 220) - 110;
@@ -614,7 +676,7 @@ export class World {
       roughness: 0.96,
       metalness: 0,
     });
-    applyTerrainBotwShader(groundMat, rockTexture());
+    applyTerrainBotwShader(groundMat, rockTexture(), pathTexture());
     const ground = new THREE.Mesh(geo, groundMat);
     ground.receiveShadow = true;
     g.add(ground);
@@ -636,21 +698,26 @@ export class World {
       this.road(0, 0, v.x, v.z, 6, Math.hypot(v.x, v.z) - 8, 2.8, 0xd9c48a);
     }
 
+    // Malerischer Marktplatz-Brunnen im Herzen des Dorfes + Wegweiser daneben
+    const fountain = createFountain();
+    this.addDecor(fountain, 0, -0.5, 1, 1.65, 99, 'solid', 0);
+    const jets = fountain.userData.fountainJets as THREE.Mesh[] | undefined;
+    if (jets) this.fountainJets.push(...jets);
+
     const sign = createSignpost();
-    sign.position.set(0, 0, -1);
-    g.add(sign);
-    this.obstacles.push({ x: 0, z: -1, r: 0.4, h: 99, kind: 'solid' });
+    this.addDecor(sign, 2.8, -2.5, 1, 0.48, 99, 'solid', -0.4);
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2 + 0.5;
       const k = createKorok(i);
       k.userData.kid = `hub-${i}`;
-      this.addDecor(k, Math.cos(a) * 5.5, Math.sin(a) * 5.5, 1, 0.4, 99);
+      this.addDecor(k, Math.cos(a) * 5.6, Math.sin(a) * 5.6, 1, 0.48, 99);
       this.koroks.push(k);
     }
 
     this.buildPlaza();
-    for (const op of OPS) this.buildBiome(op);
     this.buildLandmarks();
+    for (const op of OPS) this.buildBiome(op);
+    this.buildTargets();
     this.buildBorder();
     for (const st of portalStations()) this.buildPortal(st);
     this.addStationRing(DOG_STATION);
@@ -671,7 +738,14 @@ export class World {
     for (let i = 0; i < N; i++) {
       const a = (i / N) * Math.PI * 2 + 0.2;
       const [x, z] = pt(i);
-      this.addDecor(createLantern(), x, z, 1, 0.2, 99, 'solid', Math.PI - a);
+      this.addDecor(createLantern(), x, z, 1, 0.32, 99, 'solid', Math.PI - a);
+      // Warmes Nacht-Laternenlicht an jedem 2. Marktplatz-Pfosten (leuchtet nur abends/nachts)
+      if (i % 2 === 0) {
+        const pl = new THREE.PointLight(0xffbb66, 0, 14, 1.5);
+        pl.position.set(x, heightAt(x, z) + 2.2, z);
+        this.worldGroup.add(pl);
+        this.nightLights.push(pl);
+      }
       const [x2, z2] = pt(i + 1);
       if (i % 2 === 0) {
         const b = createBunting(Math.hypot(x2 - x, z2 - z));
@@ -770,6 +844,63 @@ export class World {
         });
       }
     }
+  }
+
+  /** Prüft, ob ein Platz frei von allen Hindernissen & Teichen ist (verhindert Clipping beim Spawnen!). */
+  private isSpotFree(x: number, z: number, radius: number): boolean {
+    for (const p of PONDS) {
+      if (Math.hypot((x - p.x) / (p.rx + radius + 0.8), (z - p.z) / (p.rz + radius + 0.8)) < 1.0) return false;
+    }
+    for (const o of this.obstacles) {
+      const min = o.r + radius + 0.45;
+      if (Math.abs(o.x - x) < min && Math.abs(o.z - z) < min && Math.hypot(o.x - x, o.z - z) < min) return false;
+    }
+    return true;
+  }
+
+  /** Schwebende Ziel-Ballons für das Bogenschießen an Aussichtstürmen, Brücken & Gipfeln! */
+  private buildTargets(): void {
+    const spots: Array<[number, number, number]> = [
+      [-14.5, 3.5, 3.6],   // Über dem West-Marktplatz-Teich
+      [15.0, 2.5, 3.6],    // Über dem Ost-Marktplatz-Teich
+      [-7.5, -18.0, 5.2],  // Nahe Marktplatz-Aussichtsturm
+      [-40.0, -21.0, 5.0], // Plus-Wald Turm
+      [-16.0, -45.0, 3.8], // Waldsee
+      [38.0, -35.0, 5.6],  // Minus-Berge Turm
+      [16.0, -45.0, 3.8],  // Gletschersee
+      [-34.0, 40.0, 5.2],  // Mal-Wüste Turm
+      [38.0, 34.0, 5.2],   // Sumpf-Turm
+      [16.0, 45.0, 3.8],   // Zauberlagune
+    ];
+    const cols = [0xff5566, 0xffbe33, 0x44ccff, 0x66e066, 0xcc66ff];
+    spots.forEach(([x, z, lift], i) => {
+      const col = cols[i % cols.length];
+      const grp = new THREE.Group();
+      const body = new THREE.Mesh(
+        new THREE.SphereGeometry(0.58, 16, 12),
+        new THREE.MeshStandardMaterial({ color: col, roughness: 0.25, metalness: 0.05, emissive: col, emissiveIntensity: 0.18 }),
+      );
+      body.scale.set(1, 1.12, 1);
+      body.castShadow = true;
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(0.59, 0.045, 8, 20),
+        new THREE.MeshBasicMaterial({ color: 0xffffff }),
+      );
+      ring.rotation.x = Math.PI / 2;
+      const knot = new THREE.Mesh(new THREE.ConeGeometry(0.11, 0.18, 6), toon(col));
+      knot.position.y = -0.68;
+      const string = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.015, 0.015, 0.9, 4),
+        new THREE.MeshBasicMaterial({ color: 0xf0ead6 }),
+      );
+      string.position.y = -1.1;
+      grp.add(body, ring, knot, string);
+      const baseY = heightAt(x, z) + lift;
+      grp.position.set(x, baseY, z);
+      this.worldGroup.add(grp);
+      this.decor.push({ obj: grp, x, z });
+      this.targets.push({ obj: grp, x, baseY, z, color: col, respawn: 0 });
+    });
   }
 
   private buildBorder(): void {
@@ -900,16 +1031,21 @@ export class World {
     const extras = extraStations(op);
     for (const st of [...v.stations, ...extras]) this.addStationRing(st);
     const [calc, gap, shop] = v.stations;
-    this.addDecor(op === 'add' ? createFruitTree() : createTablet(), calc.x, calc.z - 1.9, 1, 0.9);
-    this.addDecor(createBridgeSign(), gap.x, gap.z - 1.8, 1, 0.7);
-    this.addDecor(createStall(), shop.x, shop.z - 2.0, 1, 1.15);
-    extras.forEach((e, i) => this.addDecor(i === 1 ? createTablet() : createBridgeSign(), e.x, e.z - 1.9, 1, 0.7));
+    this.addDecor(op === 'add' ? createFruitTree() : createTablet(), calc.x, calc.z - 1.9, 1, 1.12);
+    this.addDecor(createBridgeSign(), gap.x, gap.z - 1.8, 1, 0.85);
+    this.addDecor(createStall(), shop.x, shop.z - 2.0, 1, 1.45);
+    extras.forEach((e, i) => this.addDecor(i === 1 ? createTablet() : createBridgeSign(), e.x, e.z - 1.9, 1, i === 1 ? 1.12 : 0.85));
     const merchant = createKorok(3);
-    this.addDecor(merchant, shop.x + 1.9, shop.z - 2.0, 1.1, 0.4);
+    this.addDecor(merchant, shop.x + 2.1, shop.z - 1.9, 1.1, 0.48);
     this.koroks.push(merchant);
     this.addHouse({ ...v.house });
     this.chests.push(v.chest);
     this.addChestModel(v.chest);
+    // Warmes Nacht-Dorflicht am Dorfhändler
+    const vLight = new THREE.PointLight(0xffc272, 0, 18, 1.4);
+    vLight.position.set(shop.x, heightAt(shop.x, shop.z) + 3.2, shop.z);
+    this.worldGroup.add(vLight);
+    this.nightLights.push(vLight);
 
     const keepOut: { x: number; z: number; d: number }[] = [
       { x: c.x, z: c.z, d: 14 },
@@ -944,43 +1080,79 @@ export class World {
       this.spots.push({ id: `t-${op}-${i}`, x: p.x, z: p.z, y: py, obj: sp });
     }
 
-    // Landschaft
-    const free = (p: { x: number; z: number }, extraD = 0) => keepOut.every((k) => Math.hypot(k.x - p.x, k.z - p.z) > k.d + extraD);
+    // Landschaft (jedes Objekt prüft isSpotFree → keine Überlappungen mehr mit Felsen, Türmen, Teichen oder Koroks!)
+    const free = (p: { x: number; z: number }, extraD = 0, radius = 0.8) =>
+      keepOut.every((k) => Math.hypot(k.x - p.x, k.z - p.z) > k.d + extraD) && this.isSpotFree(p.x, p.z, radius);
     const rnd = (): { x: number; z: number } => ({ x: c.x + (rng() - 0.5) * 58, z: c.z + (rng() - 0.5) * 58 });
     for (let i = 0; i < 60; i++) {
       const p = rnd();
-      if (!free(p)) continue;
       const rot = rng() * Math.PI * 2;
-      if (op === 'add') this.addDecor(createTree(rng), p.x, p.z, 0.8 + rng() * 0.7, 0.6, 99, 'tree', rot);
-      else if (op === 'sub') {
-        if (i % 3 === 0) this.addDecor(createMountain(rng), p.x, p.z, 1 + rng(), 2.2, 99, 'solid', rot);
-        else this.addDecor(createTree(rng, true), p.x, p.z, 0.8 + rng() * 0.5, 0.6, 99, 'tree', rot);
-      } else if (op === 'mul') this.addDecor(createCactus(rng), p.x, p.z, 0.8 + rng() * 0.7, 0.5, 99, 'cactus', rot);
-      else this.addDecor(createDeadTree(rng), p.x, p.z, 0.8 + rng() * 0.6, 0.5, 99, 'tree', rot);
+      if (op === 'add') {
+        const sc = 0.8 + rng() * 0.7;
+        if (!free(p, 0, 0.65 * sc)) continue;
+        this.addDecor(createTree(rng), p.x, p.z, sc, 0.65, 99, 'tree', rot);
+      } else if (op === 'sub') {
+        if (i % 3 === 0) {
+          const sc = 1 + rng();
+          if (!free(p, 1.5, 2.5 * sc)) continue;
+          this.addDecor(createMountain(rng), p.x, p.z, sc, 2.5, 99, 'solid', rot);
+        } else {
+          const sc = 0.8 + rng() * 0.5;
+          if (!free(p, 0, 0.65 * sc)) continue;
+          this.addDecor(createTree(rng, true), p.x, p.z, sc, 0.65, 99, 'tree', rot);
+        }
+      } else if (op === 'mul') {
+        const sc = 0.8 + rng() * 0.7;
+        if (!free(p, 0, 0.58 * sc)) continue;
+        this.addDecor(createCactus(rng), p.x, p.z, sc, 0.58, 99, 'cactus', rot);
+      } else {
+        const sc = 0.8 + rng() * 0.6;
+        if (!free(p, 0, 0.65 * sc)) continue;
+        this.addDecor(createDeadTree(rng), p.x, p.z, sc, 0.65, 99, 'tree', rot);
+      }
     }
     for (let i = 0; i < 40; i++) {
       const p = rnd();
-      if (!free(p)) continue;
       const rot = rng() * Math.PI * 2;
-      if (op === 'add') this.addDecor(createMushroom(), p.x, p.z, 0.8 + rng(), 0.4, 0.5, 'solid', rot);
-      else if (op === 'sub') { const s = 0.7 + rng() * 0.6; this.addDecor(createRock(rng, 0xa9b4c4), p.x, p.z, s, 0.9, 0.7 * s, 'solid', rot); }
-      else if (op === 'mul') { const s = 0.6 + rng() * 0.8; this.addDecor(createRock(rng, 0xd9a35a), p.x, p.z, s, 0.9, 0.7 * s, 'solid', rot); }
-      else if (i % 2) this.addDecor(createLily(), p.x, p.z, 0.9 + rng() * 0.8, 0, 0, undefined, rot);
-      else this.addDecor(createMushroom(0xb070e0), p.x, p.z, 0.9 + rng() * 0.8, 0.4, 0.5, 'solid', rot);
+      if (op === 'add') {
+        const s = 0.8 + rng();
+        if (!free(p, 0, 0.45 * s)) continue;
+        this.addDecor(createMushroom(), p.x, p.z, s, 0.45, 0.65, 'solid', rot);
+      } else if (op === 'sub') {
+        const s = 0.7 + rng() * 0.6;
+        if (!free(p, 0, 1.05 * s)) continue;
+        this.addDecor(createRock(rng, 0xa9b4c4), p.x, p.z, s, 1.05, 0.95 * s, 'solid', rot);
+      } else if (op === 'mul') {
+        const s = 0.6 + rng() * 0.8;
+        if (!free(p, 0, 1.05 * s)) continue;
+        this.addDecor(createRock(rng, 0xd9a35a), p.x, p.z, s, 1.05, 0.95 * s, 'solid', rot);
+      } else if (i % 2) {
+        if (!free(p, 0, 0.5)) continue;
+        this.addDecor(createLily(), p.x, p.z, 0.9 + rng() * 0.8, 0, 0, undefined, rot);
+      } else {
+        const s = 0.9 + rng() * 0.8;
+        if (!free(p, 0, 0.45 * s)) continue;
+        this.addDecor(createMushroom(0xb070e0), p.x, p.z, s, 0.45, 0.65, 'solid', rot);
+      }
     }
     for (let i = 0; i < 6; i++) {
-      const p = rnd();
-      if (!free(p)) continue;
+      let p = rnd();
+      let ok = false;
+      for (let tries = 0; tries < 25; tries++) {
+        if (free(p, 0.6, 0.8)) { ok = true; break; }
+        p = rnd();
+      }
+      if (!ok) continue;
       const k = createKorok(i + 1);
       k.userData.kid = `${op}-${i}`;
-      this.addDecor(k, p.x, p.z, 0.9 + rng() * 0.4, 0.4, 99, 'solid', rng() * 6);
+      this.addDecor(k, p.x, p.z, 0.9 + rng() * 0.4, 0.48, 99, 'solid', rng() * 6);
       this.koroks.push(k);
     }
 
-    // Gegner
+    // Gegner (spawnen niemals in Felsen, Bäumen oder Teichen!)
     for (let i = 0; i < 4; i++) {
       let p = rnd();
-      for (let tries = 0; tries < 20 && !free(p, 4); tries++) p = rnd();
+      for (let tries = 0; tries < 30 && !free(p, 2.5, 1.1); tries++) p = rnd();
       const obj = createSlime(SLIME_COLORS[op]);
       obj.position.set(p.x, heightAt(p.x, p.z), p.z);
       g.add(obj);
@@ -992,26 +1164,22 @@ export class World {
     }
   }
 
-  /** Weltportal: Steinbogen mit leuchtendem Ring. */
+  /** Weltportal: Monumentales antikes Runen-Portal (Blender-GLB) mit rotierendem Portal-Ring. */
   private buildPortal(st: Station): void {
     this.addStationRing(st);
-    const gate = new THREE.Group();
-    const stone = toon(0x8d8a99);
-    for (const sx of [-1.5, 1.5]) {
-      const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.7, 3.4, 0.7), stone);
-      pillar.position.set(sx, 1.7, 0);
-      pillar.castShadow = true;
-      gate.add(pillar);
-    }
-    const lintel = new THREE.Mesh(new THREE.BoxGeometry(3.9, 0.6, 0.8), stone);
-    lintel.position.y = 3.6;
-    lintel.castShadow = true;
-    const orb = new THREE.Mesh(new THREE.TorusGeometry(1.1, 0.12, 8, 28), new THREE.MeshBasicMaterial({ color: 0xcc77ff }));
-    orb.position.y = 1.9;
-    gate.add(lintel, orb);
+    const gate = createPortalGate();
+    const orb = new THREE.Mesh(
+      new THREE.TorusGeometry(1.12, 0.11, 10, 30),
+      new THREE.MeshBasicMaterial({ color: 0xcc77ff }),
+    );
+    orb.position.y = 1.95;
+    gate.add(orb);
     this.spinners.push(orb);
     this.addDecor(gate, st.x, st.z - 1.6, 1, 0, 99);
-    this.obstacles.push({ x: st.x - 1.5, z: st.z - 1.6, r: 0.5, h: 99, kind: 'solid' }, { x: st.x + 1.5, z: st.z - 1.6, r: 0.5, h: 99, kind: 'solid' });
+    this.obstacles.push(
+      { x: st.x - 1.68, z: st.z - 1.6, r: 0.62, h: 99, kind: 'solid' },
+      { x: st.x + 1.68, z: st.z - 1.6, r: 0.62, h: 99, kind: 'solid' },
+    );
   }
 
   /** Wege vom Marktplatz zu den Bereichen und zwischen den Bereichen, dazu Wildnis dazwischen. */
@@ -1042,9 +1210,19 @@ export class World {
       if (Math.abs(x) < 68 && z > -68) continue;
       if (AREAS.some((a) => Math.hypot(x - a.center.x, z - a.center.z) < a.radius + 2) || near(x, z)) continue;
       const k = i % 4;
-      if (k === 0) this.addDecor(createRock(rng, 0xa9b0a0), x, z, 0.8 + rng() * 0.7, 0.9, 0.7, 'solid', rng() * 6);
-      else if (k === 1) this.addDecor(createMushroom(), x, z, 0.8 + rng(), 0.4, 0.5, 'solid', rng() * 6);
-      else this.addDecor(createFruitTree(), x, z, 0.9 + rng() * 0.5, 0.7, 99, 'tree', rng() * 6);
+      if (k === 0) {
+        const s = 0.8 + rng() * 0.7;
+        if (!this.isSpotFree(x, z, 1.05 * s)) continue;
+        this.addDecor(createRock(rng, 0xa9b0a0), x, z, s, 1.05, 0.95 * s, 'solid', rng() * 6);
+      } else if (k === 1) {
+        const s = 0.8 + rng();
+        if (!this.isSpotFree(x, z, 0.45 * s)) continue;
+        this.addDecor(createMushroom(), x, z, s, 0.45, 0.65, 'solid', rng() * 6);
+      } else {
+        const s = 0.9 + rng() * 0.5;
+        if (!this.isSpotFree(x, z, 0.7 * s)) continue;
+        this.addDecor(createFruitTree(), x, z, s, 0.7, 99, 'tree', rng() * 6);
+      }
     }
   }
 
@@ -1146,15 +1324,27 @@ export class World {
       const ang = rng() * Math.PI * 2, d = 6 + rng() * (r - 8);
       const x = cx + Math.cos(ang) * d, z = cz + Math.sin(ang) * d;
       if (Math.abs(x - cx) < 3.2 || stations.some((s) => Math.hypot(s.x - x, s.z - z) < 4) || (a.id === 'sudoku' && Math.hypot(WALL_STATION.x - 5 - x, WALL_STATION.z - z) < 14) || Math.hypot(x - a.spawn.x, z - a.spawn.z) < 3.5) continue;
-      if (i % 5 === 0) this.addDecor(createRock(rng, 0xb8c0c8), x, z, 0.8 + rng() * 0.6, 0.9, 0.7, 'solid', rng() * 6);
-      else if (i % 5 === 1) this.addDecor(createMushroom(), x, z, 0.8 + rng(), 0.4, 0.5, 'solid', rng() * 6);
-      else this.addDecor(createFruitTree(), x, z, 0.9 + rng() * 0.5, 0.7, 99, 'tree', rng() * 6);
+      if (i % 5 === 0) {
+        const s = 0.8 + rng() * 0.6;
+        if (!this.isSpotFree(x, z, 1.05 * s)) continue;
+        this.addDecor(createRock(rng, 0xb8c0c8), x, z, s, 1.05, 0.95 * s, 'solid', rng() * 6);
+      } else if (i % 5 === 1) {
+        const s = 0.8 + rng();
+        if (!this.isSpotFree(x, z, 0.45 * s)) continue;
+        this.addDecor(createMushroom(), x, z, s, 0.45, 0.65, 'solid', rng() * 6);
+      } else {
+        const s = 0.9 + rng() * 0.5;
+        if (!this.isSpotFree(x, z, 0.7 * s)) continue;
+        this.addDecor(createFruitTree(), x, z, s, 0.7, 99, 'tree', rng() * 6);
+      }
     }
     for (let i = 0; i < 6; i++) {
       const ang = (i / 6) * Math.PI * 2 + 0.3;
+      const kx = cx + Math.cos(ang) * 7, kz = cz + 2 + Math.sin(ang) * 6;
+      if (!this.isSpotFree(kx, kz, 0.6)) continue;
       const k = createKorok(i + 2);
       k.userData.kid = `${a.id === 'english' ? 'en' : a.id}-${i}`;
-      this.addDecor(k, cx + Math.cos(ang) * 7, cz + 2 + Math.sin(ang) * 6, 1, 0.4, 99, 'solid', ang + 3);
+      this.addDecor(k, kx, kz, 1, 0.48, 99, 'solid', ang + 3);
       this.koroks.push(k);
     }
   }
@@ -1188,7 +1378,7 @@ export class World {
     this.houses.push(h);
     const m = createHouse();
     m.userData.houseKey = h.key;
-    this.addDecor(m, h.x, h.z, 1, 1.3, 99, 'solid', h.ry);
+    this.addDecor(m, h.x, h.z, 1, 1.78, 99, 'solid', h.ry);
   }
 
   // ---------------------------------------------------------------- Profil
@@ -1555,6 +1745,12 @@ export class World {
     for (const [id, n] of Object.entries(l.items)) addItem(into ?? this.profile.inventory, id, n);
   }
 
+  /** Lässt den Helden einen fröhlichen BotW-Jubeltanz mit Konfetti aufführen! */
+  celebrate(): void {
+    this.anim.onCelebrate(this.hero.position);
+    sfx('celebrate');
+  }
+
   private action(): void {
     if (this.placing) {
       const p = this.placing;
@@ -1590,7 +1786,8 @@ export class World {
     const tool = this.profile.tool;
     if (!tool) return this.notice(de.notice.noTool);
     if (this.climbing || this.gliding) return;
-    const { comboStep } = this.anim.startAction(tool === 'sword' || tool === 'axe' ? tool : 'shovel', this.hero.position, this.hero.rotation.y);
+    const animKind = tool === 'sword' || tool === 'axe' || tool === 'bow' ? tool : 'shovel';
+    const { comboStep } = this.anim.startAction(animKind, this.hero.position, this.hero.rotation.y);
     if (tool === 'sword') {
       sfx(comboStep === 2 ? 'spin' : 'swing');
       // Kleiner kraftvoller Ausfallschritt nach vorn beim Schwertschlag
@@ -1601,9 +1798,69 @@ export class World {
     } else if (tool === 'axe') {
       sfx('swing');
       this.chop();
+    } else if (tool === 'bow') {
+      this.shootBow();
     } else {
       this.dig();
     }
+  }
+
+  /** Verschießt einen leuchtenden Pfeil mit sanfter Zielhilfe (ideal für iPad & Kinder!). */
+  private shootBow(): void {
+    if (this.inside) return;
+    sfx('bow');
+    const p = this.hero.position;
+    let yaw = this.hero.rotation.y;
+    let pitch = 0.08;
+
+    // Sanfte Zielhilfe auf Schleime & Ziel-Ballons im 22°-Kegel vor dem Helden
+    let bestScore = Infinity;
+    const fx = Math.sin(yaw), fz = Math.cos(yaw);
+    const sx = p.x + fx * 0.65, sy = p.y + 1.15, sz = p.z + fz * 0.65;
+    const considerAim = (tx: number, ty: number, tz: number) => {
+      const dx = tx - sx, dz = tz - sz;
+      const hd = Math.hypot(dx, dz);
+      if (hd < 1.2 || hd > 28) return;
+      const dot = (dx * fx + dz * fz) / hd;
+      if (dot < 0.88) return;
+      if (hd < bestScore) {
+        bestScore = hd;
+        yaw = Math.atan2(dx, dz);
+        const flightT = hd / 24;
+        const dropComp = 0.5 * 9.5 * flightT * flightT;
+        pitch = Math.max(-0.35, Math.min(0.65, Math.atan2(ty + dropComp - sy, hd)));
+      }
+    };
+    for (const e of this.enemies) if (e.dead <= 0 && e.hp > 0) considerAim(e.x, heightAt(e.x, e.z) + 0.65, e.z);
+    for (const tg of this.targets) if (tg.respawn <= 0) considerAim(tg.x, tg.baseY, tg.z);
+
+    const spd = 24;
+    const vx = Math.sin(yaw) * Math.cos(pitch) * spd;
+    const vy = Math.sin(pitch) * spd;
+    const vz = Math.cos(yaw) * Math.cos(pitch) * spd;
+
+    const arrow = new THREE.Group();
+    const shaft = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.02, 0.02, 0.85, 6),
+      new THREE.MeshStandardMaterial({ color: 0x8b5a2b, roughness: 0.7 }),
+    );
+    shaft.rotation.x = Math.PI / 2;
+    const tip = new THREE.Mesh(
+      new THREE.ConeGeometry(0.055, 0.16, 6),
+      new THREE.MeshBasicMaterial({ color: 0x8cf4ff }),
+    );
+    tip.rotation.x = Math.PI / 2;
+    tip.position.z = 0.48;
+    const fletch = new THREE.Mesh(
+      new THREE.BoxGeometry(0.14, 0.02, 0.18),
+      new THREE.MeshBasicMaterial({ color: 0xffe46b }),
+    );
+    fletch.position.z = -0.36;
+    arrow.add(shaft, tip, fletch);
+    arrow.position.set(sx, sy, sz);
+    arrow.lookAt(sx + vx, sy + vy, sz + vz);
+    this.worldGroup.add(arrow);
+    this.arrows.push({ obj: arrow, x: sx, y: sy, z: sz, vx, vy, vz, t: 0 });
   }
 
   private hitEnemies(comboStep = 0): void {
@@ -2002,7 +2259,7 @@ export class World {
           this.knock.z *= 0.88;
           if (Math.abs(this.knock.x) < 0.1) this.knock.x = 0;
           if (Math.abs(this.knock.z) < 0.1) this.knock.z = 0;
-          const hitClimb = this.collide(p, ux, uz, len > 0.32);
+          const hitClimb = this.collide(p, ux, uz, len > 0.32, HERO_R);
           if (hitClimb && !this.inside && !this.gliding && this.climbCooldown <= 0) {
             this.climbing = true;
             this.climbTarget = hitClimb;
@@ -2010,6 +2267,9 @@ export class World {
             this.vy = 0;
             sfx('climb');
           }
+        } else {
+          // Auch im Stand / nach Landung sanft aus Felsen oder Hauswänden herausschieben
+          this.collide(p, 0, 0, false, HERO_R);
         }
 
         const actualSpd = Math.hypot(this.vx, this.vz);
@@ -2180,16 +2440,17 @@ export class World {
     }
   }
 
-  private collide(p: THREE.Vector3, pushX = 0, pushZ = 0, pushing = false): Obstacle | null {
+  /** Saubere Mehrpass-Kollision ohne künstliches Reichweiten-Limit (verhindert Clipping in Felsen, Häuser & Berge!). */
+  private collide(p: THREE.Vector3, pushX = 0, pushZ = 0, pushing = false, entityR = HERO_R): Obstacle | null {
     const list = this.active();
     let climbHit: Obstacle | null = null;
-    for (let pass = 0; pass < 2; pass++) {
+    for (let pass = 0; pass < 4; pass++) {
       for (const o of list) {
         const base = this.inside ? 0 : heightAt(o.x, o.z);
-        if (p.y - base > o.h - 0.12) continue;
+        if (p.y - base > o.h - 0.14) continue;
         const dx = p.x - o.x, dz = p.z - o.z;
-        if (Math.abs(dx) > 4.5 || Math.abs(dz) > 4.5) continue;
-        const min = o.r + HERO_R;
+        const min = o.r + entityR;
+        if (Math.abs(dx) > min || Math.abs(dz) > min) continue;
         const d = Math.hypot(dx, dz);
         if (d < min) {
           if (o.climbable && pushing && d > 1e-4) {
@@ -2385,6 +2646,11 @@ export class World {
       e.x += e.kx * dt; e.z += e.kz * dt;
       e.x = Math.min(X1 - 2, Math.max(X0 + 2, e.x));
       e.z = Math.min(Z1 - 2, Math.max(Z0 + 2, e.z));
+      // Schleime kollidieren jetzt sauber mit Felsen, Bäumen, Häusern & Türmen!
+      const ep = this.tmp2.set(e.x, heightAt(e.x, e.z), e.z);
+      this.collide(ep, 0, 0, false, 0.56);
+      e.x = ep.x;
+      e.z = ep.z;
       e.kx *= 0.85; e.kz *= 0.85;
       e.obj.position.set(e.x, heightAt(e.x, e.z) + lungeArcY, e.z);
       const b = e.obj.userData.body;
@@ -2494,8 +2760,8 @@ export class World {
       const step = Math.min(dist, speed * dt);
       dx = (dx / dist) * step;
       dz = (dz / dist) * step;
-      const cp = this.tmp2.set(cx + dx, hero.position.y, cz + dz);
-      this.collide(cp);
+      const cp = this.tmp2.set(cx + dx, heightAt(cx + dx, cz + dz), cz + dz);
+      this.collide(cp, 0, 0, false, 0.38);
       this.companion.position.x = cp.x;
       this.companion.position.z = cp.z;
       const want = Math.atan2(dx, dz);
@@ -2516,13 +2782,28 @@ export class World {
       this.dog.userData.head.rotation.z = Math.sin(this.t * 1.3) * 0.08;
     }
 
-    if (this.frameNo % 3 === 0) {
-      this.koroks.forEach((k, i) => {
-        if (!k.visible) return;
-        k.userData.leaf.rotation.y += dt * 3 * (2 + (i % 3));
+    // Lebendige Koroks: drehen ihr Blatt & hüpfen freudig, wenn der Held in der Nähe ist!
+    this.koroks.forEach((k, i) => {
+      if (!k.visible) return;
+      k.userData.leaf.rotation.y += dt * (2.6 + (i % 3));
+      const dk = Math.hypot(k.position.x - hero.position.x, k.position.z - hero.position.z);
+      const baseH = heightAt(k.position.x, k.position.z);
+      if (dk < 4.8 && !this.inside) {
+        const hop = Math.abs(Math.sin(this.t * 6.5 + i)) * 0.14 * (1 - dk / 4.8);
+        k.position.y = baseH + hop;
+        k.userData.head.rotation.z = Math.sin(this.t * 6 + i) * 0.14;
+      } else if (this.frameNo % 3 === 0) {
+        k.position.y = baseH;
         k.userData.head.rotation.z = Math.sin(this.t * 2 + i) * 0.08;
-      });
+      }
+    });
+    // Marktplatz-Brunnen-Wasserstrahlen sanft schimmern lassen
+    for (let i = 0; i < this.fountainJets.length; i++) {
+      const jet = this.fountainJets[i];
+      const pulse = 0.88 + Math.sin(this.t * 11 + i * 1.5) * 0.14;
+      jet.scale.set(pulse, 1, pulse);
     }
+    this.updateArrowsAndTargets(dt);
     this.rings.forEach((r, i) => {
       const k = 1 + Math.sin(this.t * 3 + i) * 0.08;
       r.scale.set(k, k, 1);
@@ -2640,6 +2921,105 @@ export class World {
         this.regrow.splice(i, 1);
       }
     }
+    // Fliegende Pfeile & schwebende Ziel-Ballons!
+    // (wird direkt aus animate() gerufen)
+  }
+
+  private updateArrowsAndTargets(dt: number): void {
+    const p = this.hero.position;
+    // Ziel-Ballons schweben sanft auf und ab (und erscheinen nach 60s wieder)
+    for (let i = 0; i < this.targets.length; i++) {
+      const tg = this.targets[i];
+      if (tg.respawn > 0) {
+        tg.respawn -= dt;
+        if (tg.respawn <= 0) tg.obj.visible = true;
+        continue;
+      }
+      if (!tg.obj.visible) continue;
+      tg.obj.position.y = tg.baseY + Math.sin(this.t * 2.1 + i * 1.3) * 0.32;
+      tg.obj.rotation.y += dt * 0.8;
+    }
+
+    // Fliegende Pfeile prüfen Treffer auf Schleime, Ziel-Ballons & Boden
+    for (let i = this.arrows.length - 1; i >= 0; i--) {
+      const a = this.arrows[i];
+      a.t += dt;
+      a.vy -= 9.5 * dt;
+      a.x += a.vx * dt;
+      a.y += a.vy * dt;
+      a.z += a.vz * dt;
+      a.obj.position.set(a.x, a.y, a.z);
+      a.obj.lookAt(a.x + a.vx, a.y + a.vy, a.z + a.vz);
+
+      let remove = a.t > 2.2 || a.y <= heightAt(a.x, a.z) + 0.05;
+      if (remove && a.t <= 2.2) {
+        this.anim.spawnSparks(a.x, a.y, a.z, 0xd8c8a0, 5);
+      }
+
+      // Treffer auf Ziel-Ballon (+5 Rubine!)
+      if (!remove) {
+        for (const tg of this.targets) {
+          if (tg.respawn > 0 || !tg.obj.visible) continue;
+          if (Math.hypot(a.x - tg.x, a.y - tg.obj.position.y, a.z - tg.z) < 0.92) {
+            tg.respawn = 60;
+            tg.obj.visible = false;
+            remove = true;
+            sfx('target');
+            setTimeout(() => sfx('coin'), 150);
+            this.addShake(0.10);
+            this.anim.spawnGelBurst(tg.x, tg.obj.position.y, tg.z, tg.color, 18);
+            this.anim.spawnSparks(tg.x, tg.obj.position.y, tg.z, 0xffe46b, 14);
+            earn(this.profile, 5);
+            this.notice(`🎯 Volltreffer! +5 Rubine`);
+            this.onChange();
+            break;
+          }
+        }
+      }
+
+      // Treffer auf Schleime aus der Ferne!
+      if (!remove) {
+        for (const e of this.enemies) {
+          if (e.dead > 0 || e.hp <= 0) continue;
+          const ey = heightAt(e.x, e.z) + 0.55;
+          if (Math.hypot(a.x - e.x, a.y - ey, a.z - e.z) < 0.95) {
+            remove = true;
+            e.hp -= 1;
+            e.flashT = 0.16;
+            e.telegraph = 0;
+            e.lungeT = 0;
+            sfx('hit');
+            this.addShake(0.10);
+            this.anim.spawnSparks(e.x, ey, e.z, 0x8cf4ff, 10);
+            this.anim.spawnGelBurst(e.x, ey, e.z, SLIME_COLORS[e.op], e.hp <= 0 ? 18 : 8);
+            const hl = Math.hypot(a.vx, a.vz) || 1;
+            e.kx = (a.vx / hl) * 7.5;
+            e.kz = (a.vz / hl) * 7.5;
+            if (e.hp <= 0) {
+              e.dead = 25;
+              e.obj.visible = false;
+              earn(this.profile, 2);
+              sfx('slime');
+              setTimeout(() => sfx('coin'), 180);
+              this.notice(de.notice.slimeDown(2));
+              this.onChange();
+            }
+            break;
+          }
+        }
+      }
+
+      // Pfeil-Funken während des Fluges
+      if (!remove && this.frameNo % 3 === 0 && Math.hypot(a.x - p.x, a.z - p.z) < 35) {
+        this.anim.spawnSparks(a.x, a.y, a.z, 0x9ef6ff, 1);
+      }
+
+      if (remove) {
+        this.worldGroup.remove(a.obj);
+        disposeTree(a.obj);
+        this.arrows.splice(i, 1);
+      }
+    }
   }
 
   private updateEnvironment(dt: number): void {
@@ -2668,19 +3048,36 @@ export class World {
         o.obj.rotation.x = wx;
       }
     }
-    // Sanfter Tageszeiten- & Goldene-Stunde-Zyklus (6-Minuten-Bogen: sonniger Nachmittag -> Goldene Stunde -> Morgengold)
-    const dayPhase = (this.t * (Math.PI * 2 / 360)) + 0.55;
-    const sunHeight = 0.5 + 0.5 * Math.sin(dayPhase); // 0 = tiefste Goldene Stunde, 1 = klarer Nachmittag
-    const elev = 0.24 + sunHeight * 0.64;
-    const azim = 0.65 + Math.cos(dayPhase) * 0.85;
+    // Voller, märchenhafter Tag-/Goldene-Stunde-/Sternennacht-Zyklus (7 Minuten; startet am strahlenden Nachmittag!)
+    const dayPhase = (this.t * (Math.PI * 2 / 420)) + 0.72;
+    const rawSun = Math.sin(dayPhase); // +1 = Mittag, 0 = Horizont, -1 = Mitternacht
+    const sunHeight = Math.max(0, rawSun);
+    const night = smooth(-0.08, -0.48, rawSun); // 0 = Tag, 1 = Sternennacht
+    this.nightAmount = night;
+    botwNight.value = night;
+    this.skyU.night.value = night;
+
+    const elev = 0.22 + Math.abs(rawSun) * 0.62;
+    const azim = 0.65 + Math.cos(dayPhase) * 0.95;
     this.sunDir.set(Math.cos(elev) * Math.sin(azim), Math.sin(elev), Math.cos(elev) * Math.cos(azim)).normalize();
+    this.moonDir.set(-this.sunDir.x, Math.max(0.32, this.sunDir.y), -this.sunDir.z).normalize();
     this.skyU.sunDir.value.copy(this.sunDir);
-    const golden = Math.pow(1 - sunHeight, 1.8);
+    this.skyU.moonDir.value.copy(this.moonDir);
+    const golden = Math.exp(-(((rawSun - 0.08) / 0.28) ** 2));
 
     this.updateSky();
     this.updateShafts();
-    this.sun.position.set(p.x + this.sunDir.x * 26, Math.max(8, this.sunDir.y * 28), p.z + this.sunDir.z * 26);
+    // Bei Nacht übernimmt sanftes Mondlicht als Haupt-Schattenlicht (damit die Welt immer magisch lesbar bleibt!)
+    const lightDir = night > 0.5 ? this.moonDir : this.sunDir;
+    this.sun.position.set(p.x + lightDir.x * 26, Math.max(9, lightDir.y * 28), p.z + lightDir.z * 26);
     this.sun.target.position.set(p.x, this.gy, p.z);
+
+    // Warme Dorflaternen & Marktplatz-Lichter gehen abends automatisch an!
+    for (const nl of this.nightLights) {
+      const near = !this.inside && night > 0.15 && Math.hypot(nl.position.x - p.x, nl.position.z - p.z) < 34;
+      nl.visible = near;
+      if (near) nl.intensity = night * (2.6 + Math.sin(this.t * 4.2 + nl.position.x) * 0.25);
+    }
 
     if (this.inside) {
       const fog = this.scene.fog as THREE.Fog;
@@ -2689,21 +3086,38 @@ export class World {
       const fog = this.scene.fog as THREE.Fog;
       fog.near = this.fogNear; fog.far = this.fogFar;
       blend(p.x, p.z, (op) => new THREE.Color(THEMES[op].sky), this.tmp, 14);
-      this.tmp.lerp(this.goldenSky, golden * 0.48);
+      this.tmp.lerp(this.goldenSky, golden * 0.55);
+      this.tmp.lerp(this.nightSky, night * 0.86);
       this.skyColor.lerp(this.tmp, Math.min(1, dt * 3));
       fog.color.copy(this.skyColor);
       blend(p.x, p.z, (op) => new THREE.Color(THEMES[op].sun), this.sunColNow, 14);
-      this.sunColNow.lerp(this.goldenColor, golden * 0.62);
+      this.sunColNow.lerp(this.goldenColor, golden * 0.68);
+      this.sunColNow.lerp(this.moonColor, night * 0.85);
       this.sun.color.copy(this.sunColNow);
-      this.sun.intensity = 2.1 + sunHeight * 0.55;
-      this.hemi.intensity = 0.64 + sunHeight * 0.16;
-      // Glühwürmchen/Pollen leuchten in der Goldenen Stunde besonders warm!
+      this.sun.intensity = (2.15 + sunHeight * 0.52) * (1 - night * 0.52);
+      this.hemi.intensity = (0.66 + sunHeight * 0.16) * (1 - night * 0.34);
+      // Glühwürmchen/Pollen leuchten in der Goldenen Stunde & Nacht besonders warm!
       const moteMat = this.motes.material as THREE.PointsMaterial;
-      moteMat.opacity = 0.55 + golden * 0.42;
-      moteMat.size = 0.085 + golden * 0.055;
+      moteMat.opacity = 0.52 + Math.max(golden, night) * 0.44;
+      moteMat.size = 0.085 + Math.max(golden, night) * 0.06;
     }
-    this.water.update(this.t, this.skyColor, this.sunColNow, this.sunDir, !this.inside);
-    this.wildlife.update(this.t, this.camera.position, p, this.skyColor, this.sunColNow, this.sunDir, sunHeight, !this.inside);
+    this.water.update(this.t, this.skyColor, this.sunColNow, lightDir, !this.inside, p, dt);
+    this.wildlife.update(this.t, this.camera.position, p, this.skyColor, this.sunColNow, lightDir, Math.max(0.15, sunHeight * (1 - night * 0.7)), !this.inside);
+    this.weather.update(dt, this.t, p, this.biome, night, !this.inside);
+
+    // BotW-Naturklänge & seltene Klavier-Akzente aktualisieren
+    const nearPond = !this.inside && (Math.hypot(p.x, p.z + 0.5) < 8 || PONDS.some((pd) => Math.hypot(p.x - pd.x, p.z - pd.z) < Math.max(pd.rx, pd.rz) + 5));
+    const nearFire = !this.inside && this.profile ? this.profile.built.some((b) => b.item === 'wood' && b.lit && Math.hypot(p.x - b.x, p.z - b.z) < 9) : false;
+    ambient.update(dt, {
+      biome: this.biome,
+      inside: !!this.inside,
+      night,
+      height: p.y,
+      gliding: this.gliding,
+      nearWater: nearPond,
+      nearFire,
+      raining: this.weather.isRaining,
+    });
 
     const cp = this.hero.position;
     // Dynamische, nähere BotW-Kamera: näher beim Erkunden, weiter beim Gleiten, leichte FOV-Dynamik + Mikro-Camera-Shake!

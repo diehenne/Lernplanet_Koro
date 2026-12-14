@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { HeroParts } from './characters';
 
-export type ToolAnimKind = 'sword' | 'axe' | 'shovel';
+export type ToolAnimKind = 'sword' | 'axe' | 'shovel' | 'bow';
 export type SurfaceKind = 'grass' | 'snow' | 'sand' | 'water' | 'stone';
 
 export interface HeroAnimInput {
@@ -119,10 +119,11 @@ export class HeroAnimator {
   private skidCd = 0;
   private glideWindCd = 0;
 
-  // Elastisches Squash & Stretch (Feder)
+  // Elastisches Squash & Stretch (Feder) + Jubel-Tanz
   private squash = 0;
   private squashVel = 0;
   private hurtT = 0;
+  private celebrateT = 0;
 
   // Blinzeln
   private blinkWait = 2.6;
@@ -231,11 +232,29 @@ export class HeroAnimator {
     this.squashVel = -1.1;
   }
 
+  /** Fröhlicher BotW-Jubelsprung + Sternen-Konfetti nach gelösten Aufgaben! */
+  onCelebrate(pos: THREE.Vector3): void {
+    this.celebrateT = 1.25;
+    this.squash = 0.26;
+    this.squashVel = 1.8;
+    const cols = [0xffe055, 0x66f0ff, 0xff7aa8, 0x7be86b];
+    for (let i = 0; i < 22; i++) {
+      const a = (i / 22) * Math.PI * 2 + Math.random() * 0.3;
+      const spd = 1.8 + Math.random() * 2.8;
+      this.emit(
+        pos.x, pos.y + 1.25, pos.z,
+        Math.cos(a) * spd, 3.2 + Math.random() * 2.8, Math.sin(a) * spd,
+        7.5, 0.85 + Math.random() * 0.4, 0.72 + Math.random() * 0.4,
+        cols[i % cols.length], 10, false, 'leaf',
+      );
+    }
+  }
+
   /** Startet eine Werkzeug-Aktion; gibt bei Schwert den Kombo-Schritt (0, 1 oder 2 = Wirbelschlag) zurück. */
   startAction(kind: ToolAnimKind, pos: THREE.Vector3, yaw: number): { comboStep: number } {
     let dir = 1;
     let comboStep = 0;
-    let dur = kind === 'axe' ? 0.42 : 0.48;
+    let dur = kind === 'axe' ? 0.42 : kind === 'bow' ? 0.38 : 0.48;
     if (kind === 'sword') {
       comboStep = this.swordCombo;
       this.swordCombo = (this.swordCombo + 1) % 3;
@@ -899,6 +918,38 @@ export class HeroAnimator {
           knee1x += 0.38 * (1 - k);
         }
         headX = -torsoX * 0.45;
+      } else if (a.kind === 'bow') {
+        // Bogen spannen (Zielen) → Sehne loslassen → Rückschwung!
+        if (p < 0.42) {
+          const k = easeOut(p / 0.42);
+          torsoY = lerp(torsoY, -0.45, k);
+          torsoX = lerp(torsoX, -0.05, k);
+          arm1x = lerp(arm1x, -1.55, k);
+          arm1z = lerp(arm1z, 0.12, k);
+          elbow1x = lerp(elbow1x, -0.08, k);
+          arm0x = lerp(arm0x, -1.45, k);
+          arm0z = lerp(arm0z, 0.65, k);
+          elbow0x = lerp(elbow0x, -1.35, k);
+        } else if (p < 0.68) {
+          const k = easeOut((p - 0.42) / 0.26);
+          torsoY = lerp(-0.45, -0.25, k);
+          arm1x = -1.55;
+          arm1z = 0.12;
+          elbow1x = -0.08;
+          arm0x = lerp(-1.45, -1.05, k);
+          arm0z = lerp(0.65, -0.55, k);
+          elbow0x = lerp(-1.35, -0.35, k);
+        } else {
+          const k = smooth((p - 0.68) / 0.32);
+          torsoY = lerp(-0.25, torsoY, k);
+          arm1x = lerp(-1.55, arm1x, k);
+          arm1z = lerp(0.12, arm1z, k);
+          elbow1x = lerp(-0.08, elbow1x, k);
+          arm0x = lerp(-1.05, arm0x, k);
+          arm0z = lerp(-0.55, arm0z, k);
+          elbow0x = lerp(-0.35, elbow0x, k);
+        }
+        headY = -torsoY * 0.85;
       } else {
         if (p < 0.32) {
           const k = easeOut(p / 0.32);
@@ -946,7 +997,22 @@ export class HeroAnimator {
       }
     }
 
-    // 8. Treffer-Rückstoß
+    // 8. Treffer-Rückstoß & fröhlicher Sieges-Jubeltanz
+    if (this.celebrateT > 0 && !climbing && !gliding) {
+      this.celebrateT = Math.max(0, this.celebrateT - dt);
+      const u = 1 - this.celebrateT / 1.25;
+      const hop = Math.abs(Math.sin(u * Math.PI * 2));
+      const fade = Math.min(1, this.celebrateT * 3);
+      bodyY += hop * 0.42 * fade;
+      bodyRotY += u * Math.PI * 2;
+      arm0x = lerp(arm0x, -2.85 + Math.sin(u * Math.PI * 6) * 0.22, fade);
+      arm1x = lerp(arm1x, -2.85 - Math.sin(u * Math.PI * 6) * 0.22, fade);
+      arm0z = lerp(arm0z, -0.42, fade);
+      arm1z = lerp(arm1z, 0.42, fade);
+      elbow0x = lerp(elbow0x, -0.2, fade);
+      elbow1x = lerp(elbow1x, -0.2, fade);
+      headX = lerp(headX, -0.25, fade);
+    }
     if (this.hurtT > 0) {
       this.hurtT = Math.max(0, this.hurtT - dt);
       const hk = Math.sin((this.hurtT / 0.34) * Math.PI);

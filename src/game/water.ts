@@ -30,8 +30,20 @@ function seeded(seed: number): () => number {
  * - Tiefenverlauf (klares Türkis am Ufer -> tiefes Saphirblau in der Mitte)
  * - Animierter weißer Uferschaum + Kiesel-/Felsufer + Seerosen
  */
+interface KoiFish {
+  group: THREE.Group;
+  tail: THREE.Mesh;
+  pond: PondDef;
+  baseY: number;
+  ang: number;
+  orbitR: number;
+  speed: number;
+  flee: number;
+}
+
 export class WaterSystem {
   readonly group = new THREE.Group();
+  private fish: KoiFish[] = [];
   private uniforms: Array<{
     uTime: { value: number };
     uSky: { value: THREE.Color };
@@ -193,10 +205,43 @@ export class WaterSystem {
           this.group.add(lily);
         }
       }
+
+      // Lebendige Kois / Teichfische unter der Wasseroberfläche (schwimmen weg, wenn man ins Wasser watet!)
+      const fishCols = [0xf26835, 0xffbe3d, 0xf8f3eb, 0xe84d3c];
+      for (let i = 0; i < 4; i++) {
+        const fg = new THREE.Group();
+        const col = fishCols[i % fishCols.length];
+        const fmat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.08 });
+        const body = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), fmat);
+        body.scale.set(0.58, 0.65, 1.9);
+        const tail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.19, 5), fmat);
+        tail.rotation.x = Math.PI / 2;
+        tail.position.z = -0.22;
+        fg.add(body, tail);
+        this.group.add(fg);
+        this.fish.push({
+          group: fg,
+          tail,
+          pond: p,
+          baseY: y - 0.14 - rng() * 0.08,
+          ang: rng() * Math.PI * 2,
+          orbitR: 0.28 + rng() * 0.42,
+          speed: (0.42 + rng() * 0.32) * (i % 2 === 0 ? 1 : -1),
+          flee: 0,
+        });
+      }
     }
   }
 
-  update(t: number, skyColor: THREE.Color, sunColor: THREE.Color, sunDir: THREE.Vector3, visible: boolean): void {
+  update(
+    t: number,
+    skyColor: THREE.Color,
+    sunColor: THREE.Color,
+    sunDir: THREE.Vector3,
+    visible: boolean,
+    heroPos?: THREE.Vector3,
+    dt = 0.016,
+  ): void {
     this.group.visible = visible;
     if (!visible) return;
     for (const u of this.uniforms) {
@@ -204,6 +249,28 @@ export class WaterSystem {
       u.uSky.value.copy(skyColor);
       u.uSunColor.value.copy(sunColor);
       u.uSunDir.value.copy(sunDir);
+    }
+    for (const f of this.fish) {
+      const p = f.pond;
+      if (heroPos) {
+        const dPond = Math.hypot(heroPos.x - p.x, heroPos.z - p.z);
+        f.group.visible = dPond < 34;
+        if (!f.group.visible) continue;
+        const dHero = Math.hypot(heroPos.x - f.group.position.x, heroPos.z - f.group.position.z);
+        if (dHero < 2.2) f.flee = Math.min(1, f.flee + dt * 5);
+        else f.flee = Math.max(0, f.flee - dt * 1.4);
+      }
+      const spdMul = 1 + f.flee * 2.8;
+      f.ang += f.speed * spdMul * dt;
+      const rx = p.rx * f.orbitR * (1 - f.flee * 0.25);
+      const rz = p.rz * f.orbitR * (1 - f.flee * 0.25);
+      const nx = p.x + Math.cos(f.ang) * rx;
+      const nz = p.z + Math.sin(f.ang) * rz;
+      const vx = -Math.sin(f.ang) * rx * f.speed;
+      const vz = Math.cos(f.ang) * rz * f.speed;
+      f.group.position.set(nx, f.baseY + Math.sin(t * 2.5 + f.ang) * 0.02, nz);
+      f.group.rotation.y = Math.atan2(vx, vz);
+      f.tail.rotation.y = Math.sin(t * (9 + f.flee * 14) + f.orbitR * 10) * 0.42;
     }
   }
 }

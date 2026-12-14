@@ -133,7 +133,7 @@ export const de = {
     explored: (n: number) => `Entdeckt: ${n} %`,
     placeHelp: 'Hinstellen mit E / □, Drehen mit Q / L1, Abbrechen mit R / ◯',
   },
-  actions: { place: 'Hinstellen', open: 'Öffnen', sword: 'Schlagen', axe: 'Fällen', shovel: 'Graben', pickup: 'Einsammeln', cancel: 'Abbrechen', jump: 'Springen', run: 'Rennen', rotate: 'Drehen', talk: 'Reden', ignite: 'Entzünden', fire: 'Am Feuer' },
+  actions: { place: 'Hinstellen', open: 'Öffnen', sword: 'Schlagen', axe: 'Fällen', shovel: 'Graben', bow: 'Schießen', pickup: 'Einsammeln', cancel: 'Abbrechen', jump: 'Springen', run: 'Rennen', rotate: 'Drehen', talk: 'Reden', ignite: 'Entzünden', fire: 'Am Feuer' },
   campfire: { title: 'Am Lagerfeuer', safe: 'Monster haben Angst vor dem Feuer – hier bist du sicher!', leave: 'Aufstehen' },
   starWarn: 'Schnell, löse eine Aufgabe, sonst verlierst du Sterne!',
   faint: 'Puh, dir sind die Sterne ausgegangen! Ich habe dich in den Plus-Wald zu einer Mathe-Aufgabe getragen. Löse Aufgaben, dann kommen die Sterne zurück.',

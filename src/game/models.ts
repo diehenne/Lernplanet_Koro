@@ -36,7 +36,13 @@ export type ModelKey =
   | 'tower_lookout'
   | 'stump_botw'
   | 'log_botw'
-  | 'glider_leaf';
+  | 'glider_leaf'
+  | 'shrine_tablet'
+  | 'portal_gate'
+  | 'fountain_botw'
+  | 'cactus_botw'
+  | 'swamp_tree'
+  | 'bow_botw';
 
 export const AVATAR_MODEL: Record<string, ModelKey> = {
   '🦊': 'hero_fox',
@@ -67,6 +73,12 @@ const CORE_MODELS: ModelKey[] = [
   'stump_botw',
   'log_botw',
   'glider_leaf',
+  'shrine_tablet',
+  'portal_gate',
+  'fountain_botw',
+  'cactus_botw',
+  'swamp_tree',
+  'bow_botw',
 ];
 
 const cache: Partial<Record<ModelKey, THREE.Group>> = {};

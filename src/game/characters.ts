@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { sharedGrain } from './textures';
-import { createBush, createFlower, createHouse, createParaglider, createTree } from './nature';
+import { createBush, createFlower, createFountain, createHouse, createParaglider, createTree } from './nature';
 export { createHouse, createCactus, createDeadTree, createTree, createFruitTree, createMushroom, createRock, createMountain, createLily } from './nature';
 import { itemById } from '../core/shop';
 import type { Op } from '../core/types';
@@ -565,11 +565,20 @@ export function createKorok(variant = 0): THREE.Group {
 
 export function createTablet(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneSimpleModel('shrine_tablet', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   g.add(at(mesh(new THREE.BoxGeometry(1.6, 2.2, 0.35), 0x9a9aa6), 0, 1.1, 0));
   g.add(at(mesh(new THREE.BoxGeometry(1.9, 0.3, 0.6), 0x80808c), 0, 0.15, 0));
   const rune = new THREE.Mesh(new THREE.TorusGeometry(0.35, 0.07, 16, 40), new THREE.MeshBasicMaterial({ color: 0x66e0ff }));
   rune.position.set(0, 1.3, 0.2);
   g.add(rune);
+  onModelsReady(() => {
+    const m = cloneSimpleModel('shrine_tablet', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
@@ -635,11 +644,7 @@ export function createBuildItem(id: string): THREE.Group {
       break;
     }
     case 'fountain':
-      g.add(at(mesh(new THREE.CylinderGeometry(1.1, 1.2, 0.4, 32), 0x9a9aa6), 0, 0.2, 0));
-      g.add(at(mesh(new THREE.CylinderGeometry(0.95, 0.95, 0.42, 32), 0x66c8ff), 0, 0.22, 0));
-      g.add(at(mesh(new THREE.CylinderGeometry(0.15, 0.2, 1.0, 16), 0x9a9aa6), 0, 0.7, 0));
-      g.add(at(mesh(new THREE.SphereGeometry(0.28, 20, 16), 0x9ad8ff), 0, 1.3, 0));
-      break;
+      return createFountain();
     case 'house':
       return createHouse();
     case 'wood': {
@@ -758,6 +763,24 @@ export function createTool(id: string): THREE.Group {
   } else if (id === 'axe') {
     g.add(at(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.85, 12), wood), 0, 0.35, 0));
     g.add(at(mesh(new THREE.BoxGeometry(0.05, 0.24, 0.34), steel), 0, 0.72, 0.14));
+  } else if (id === 'bow') {
+    const wrap = new THREE.Group();
+    wrap.rotation.y = Math.PI;
+    wrap.position.set(0, 0.12, 0.05);
+    const glb = cloneSimpleModel('bow_botw', 1.05);
+    if (glb) {
+      wrap.add(glb);
+    } else {
+      const arc = mesh(new THREE.TorusGeometry(0.45, 0.028, 8, 20, Math.PI), wood);
+      arc.rotation.z = -Math.PI / 2;
+      arc.position.z = -0.22;
+      wrap.add(arc);
+      onModelsReady(() => {
+        const m = cloneSimpleModel('bow_botw', 1.05);
+        if (m) swapGroupContent(wrap, m);
+      });
+    }
+    g.add(wrap);
   } else {
     g.add(at(mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.85, 12), wood), 0, 0.35, 0));
     g.add(at(mesh(new THREE.BoxGeometry(0.26, 0.3, 0.04), steel), 0, 0.85, 0));

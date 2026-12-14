@@ -45,8 +45,8 @@ let region: Op = 'add';
 let inGame = false;
 const save = () => saveProfiles(profiles);
 
-const TOOLS = ['shovel', 'axe', 'sword'];
-const ACTION_ICON: Record<Exclude<ActionKind, null>, string> = { place: '📍', open: '🧰', sword: '🗡️', axe: '🪓', shovel: '⛏️', talk: '💬', ignite: '🔥', fire: '🔥' };
+const TOOLS = ['shovel', 'axe', 'sword', 'bow'];
+const ACTION_ICON: Record<Exclude<ActionKind, null>, string> = { place: '📍', open: '🧰', sword: '🗡️', axe: '🪓', shovel: '⛏️', bow: '🏹', talk: '💬', ignite: '🔥', fire: '🔥' };
 
 let toastTimer: number | undefined;
 function toast(text: string): void {
@@ -624,7 +624,7 @@ function finishRound(r: RoundResult): void {
   overlay.innerHTML = `<div class="panel center"><h2>🎉</h2><div class="stars">${'⭐'.repeat(r.stars) || '🌱'}</div>
     <p>${de.roundDone(r.stars)}</p>${bonus}<p class="chip">${rewardChips(r.earned)}</p><br><button id="ok">${de.toWorld}</button></div>`;
   void speak(`${de.roundDone(r.stars)} ${r.perfect ? de.perfect : ''} ${de.earned(r.earned)}`);
-  document.getElementById('ok')!.addEventListener('click', closeModal);
+  document.getElementById('ok')!.addEventListener('click', () => { closeModal(); if (r.stars > 0) world.celebrate(); });
 }
 
 world.onArea = (id) => {
@@ -656,7 +656,7 @@ world.onStation = (s) => {
         if (!r) return closeModal();
         overlay.innerHTML = `<div class="panel center"><h2>🧱</h2><p>${de.wall.solved}</p>
           <p class="chip">${rewardChips(r.earned)}${r.star ? ' · +1 ⭐' : ''}</p><br><button id="ok">${de.toWorld}</button></div>`;
-        document.getElementById('ok')!.addEventListener('click', closeModal);
+        document.getElementById('ok')!.addEventListener('click', () => { closeModal(); world.celebrate(); });
       },
     });
     return;
@@ -672,7 +672,7 @@ world.onStation = (s) => {
         if (!r) return closeModal();
         overlay.innerHTML = `<div class="panel center"><h2>🔢</h2><p>${de.sudoku.solved}</p>
           <p class="chip">${rewardChips(r.earned)}${r.star ? ' · +1 ⭐' : ''}</p><br><button id="ok">${de.toWorld}</button></div>`;
-        document.getElementById('ok')!.addEventListener('click', closeModal);
+        document.getElementById('ok')!.addEventListener('click', () => { closeModal(); world.celebrate(); });
       },
     });
     return;
@@ -698,7 +698,7 @@ world.onStation = (s) => {
         if (!r) return closeModal();
         overlay.innerHTML = `<div class="panel center"><h2>${sub.emoji}</h2><p>${de.englishDone(r.right, 5)}</p>
           <p class="chip">${rewardChips(r.earned)}${r.star ? ' · +1 ⭐' : ''}</p><br><button id="ok">${de.toWorld}</button></div>`;
-        document.getElementById('ok')!.addEventListener('click', closeModal);
+        document.getElementById('ok')!.addEventListener('click', () => { closeModal(); if (r.right >= 3) world.celebrate(); });
       },
     });
     return;

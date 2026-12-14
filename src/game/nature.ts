@@ -384,6 +384,11 @@ export function createHouse(): THREE.Group {
 
 export function createCactus(rng: () => number): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneSimpleModel('cactus_botw', 0.92 + rng() * 0.32);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   const seed = Math.floor(rng() * 1000);
   const h = 1.4 + rng() * 1.0;
   const green = 0x4f9e5a;
@@ -415,11 +420,22 @@ export function createCactus(rng: () => number): THREE.Group {
   const bloom = blob(0.1, 0xff6b9a, seed, { lump: 0.1, squash: 0.7, detail: 1 });
   g.add(put(bloom, 0.05, h + 0.5, 0));
   g.add(put(blob(0.18, 0xd9a35a, seed + 1, { lump: 0.3, squash: 0.5, detail: 1 }), 0.45, 0.12, 0.3));
+  const scl = 0.92 + rng() * 0.32;
+  onModelsReady(() => {
+    const m = cloneSimpleModel('cactus_botw', scl);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
 export function createDeadTree(rng: () => number): THREE.Group {
   const g = new THREE.Group();
+  const scl = 0.88 + rng() * 0.34;
+  const glb = cloneSimpleModel('swamp_tree', scl);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   const h = 2 + rng() * 1.2;
   const col = 0x5a4a3a;
   g.add(put(trunk(h, 0.3, 0.1, col, 0.25), 0, h / 2, 0));
@@ -443,6 +459,10 @@ export function createDeadTree(rng: () => number): THREE.Group {
     }
   };
   for (let i = 0; i < 4; i++) branch(h * (0.5 + i * 0.1), i * 1.9 + rng(), 0.9 + rng() * 0.5, 1);
+  onModelsReady(() => {
+    const m = cloneSimpleModel('swamp_tree', scl);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
@@ -586,5 +606,70 @@ export function createParaglider(): THREE.Group {
     const mdl = cloneSimpleModel('glider_leaf', 1.0);
     if (mdl) swapGroupContent(g, mdl);
   });
+  return g;
+}
+
+/** Antikes Runen-Weltportal (Blender-GLB + Fallback). */
+export function createPortalGate(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('portal_gate', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  for (const sx of [-1.65, 1.65]) g.add(put(soft(0.76, 3.4, 0.76, 0x8a8694, 0.05), sx, 1.7, 0));
+  g.add(put(soft(4.2, 0.65, 0.85, 0x8a8694, 0.05), 0, 3.65, 0));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('portal_gate', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
+  return g;
+}
+
+/** Malerischer Dorf-Steinbrunnen mit funkelndem Beckenwasser & Wasserbögen. */
+export function createFountain(): THREE.Group {
+  const g = new THREE.Group();
+  const stoneWrap = new THREE.Group();
+  const glb = cloneSimpleModel('fountain_botw', 1.0);
+  if (glb) {
+    stoneWrap.add(glb);
+  } else {
+    stoneWrap.add(put(setup(new THREE.Mesh(new THREE.CylinderGeometry(1.35, 1.45, 0.7, 8), toon(0x9b968a))), 0, 0.35, 0));
+    stoneWrap.add(put(setup(new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.38, 1.8, 12), toon(0x9b968a))), 0, 1.1, 0));
+    onModelsReady(() => {
+      const m = cloneSimpleModel('fountain_botw', 1.0);
+      if (m) swapGroupContent(stoneWrap, m);
+    });
+  }
+  g.add(stoneWrap);
+
+  // Türkises Beckenwasser + schimmernde obere Schale
+  const waterMat = new THREE.MeshStandardMaterial({
+    color: 0x4cc7d4,
+    roughness: 0.14,
+    metalness: 0.15,
+    transparent: true,
+    opacity: 0.86,
+  });
+  const pool = new THREE.Mesh(new THREE.CylinderGeometry(1.14, 1.14, 0.08, 16), waterMat);
+  pool.position.y = 0.62;
+  g.add(pool);
+  const topPool = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.55, 0.05, 14), waterMat);
+  topPool.position.y = 1.51;
+  g.add(topPool);
+
+  // 4 kleine glänzende Wasserstrahlen aus den Bronze-Speiern
+  const jetMat = new THREE.MeshBasicMaterial({ color: 0xc8f6ff, transparent: true, opacity: 0.72 });
+  const jets: THREE.Mesh[] = [];
+  for (let i = 0; i < 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI * 0.25;
+    const jet = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.055, 0.98, 6), jetMat);
+    jet.position.set(Math.cos(a) * 0.66, 1.12, Math.sin(a) * 0.66);
+    jet.rotation.z = -Math.cos(a) * 0.32;
+    jet.rotation.x = Math.sin(a) * 0.32;
+    g.add(jet);
+    jets.push(jet);
+  }
+  g.userData.fountainJets = jets;
   return g;
 }

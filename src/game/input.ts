@@ -23,6 +23,7 @@ const KEY_CMDS: Record<string, Cmd> = {
   '1': 'tool:shovel',
   '2': 'tool:axe',
   '3': 'tool:sword',
+  '4': 'tool:bow',
   '0': 'tool:',
 };
 

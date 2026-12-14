@@ -19,6 +19,7 @@ export interface ItemDef {
 export const ITEMS: ItemDef[] = [
   { id: 'shovel', name: 'Schaufel', emoji: '⛏️', price: 23, kind: 'tool', stock: true },
   { id: 'axe', name: 'Axt', emoji: '🪓', price: 27, kind: 'tool', stock: true },
+  { id: 'bow', name: 'Bogen', emoji: '🏹', price: 34, kind: 'tool', stock: true },
   { id: 'sword', name: 'Schwert', emoji: '🗡️', price: 43, kind: 'tool', stock: true },
   { id: 'flower', name: 'Blume', emoji: '🌼', price: 7, kind: 'build', stock: true },
   { id: 'fence', name: 'Zaun', emoji: '🚧', price: 13, kind: 'build', stock: true },

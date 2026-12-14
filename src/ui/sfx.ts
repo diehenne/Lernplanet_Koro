@@ -2,7 +2,7 @@
 export type Sfx =
   | 'swing' | 'hit' | 'slime' | 'chop' | 'treefall' | 'dig' | 'treasure' | 'chest' | 'jump' | 'land'
   | 'coin' | 'place' | 'pickup' | 'portal' | 'discover' | 'door' | 'buy' | 'equip' | 'nope' | 'correct' | 'ignite'
-  | 'splash' | 'glide' | 'climb' | 'spin' | 'thud';
+  | 'splash' | 'glide' | 'climb' | 'spin' | 'thud' | 'bow' | 'target' | 'celebrate';
 
 let ctx: AudioContext | null = null;
 let noise: AudioBuffer | null = null;
@@ -167,6 +167,20 @@ export function sfx(name: Sfx): void {
       // Dumpfer Baum-Aufprall / schwere Landung
       tone(c, t, 105, 38, { d: 0.26, v: 0.42 }, 'triangle');
       hiss(c, t, 450, 120, { d: 0.22, v: 0.28 }, 0.6, 'lowpass');
+      break;
+    case 'bow':
+      // Bogensehne schnalzt + Pfeil zischt davon
+      tone(c, t, 240, 110, { d: 0.09, v: 0.28 }, 'triangle');
+      hiss(c, t + 0.02, 1600, 4200, { a: 0.01, d: 0.14, v: 0.24 }, 1.6);
+      break;
+    case 'target':
+      // Schwebendes Ziel / Ballon platzt mit hellem Klang!
+      tone(c, t, 680, 1220, { d: 0.11, v: 0.24 }, 'triangle');
+      tone(c, t + 0.06, 987, 1480, { d: 0.18, v: 0.2 }, 'sine');
+      break;
+    case 'celebrate':
+      // Fröhliche kleine Jubel-Fanfare
+      [523, 659, 784, 1047].forEach((f, i) => tone(c, t + i * 0.08, f, f, { d: 0.24, v: 0.18 }, 'triangle'));
       break;
   }
 }
