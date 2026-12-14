@@ -1,9 +1,11 @@
 import * as THREE from 'three';
 
-/** Gemeinsame Uniforms für Windbewegung in Laubkronen & Tag-/Nacht-Stimmung. */
+/** Gemeinsame Uniforms für Windbewegung in Laubkronen, Tag-/Nacht-Stimmung & direkte Shader-Farbkorrektur. */
 export const botwTime = { value: 0 };
 /** 0 = voller Tag, 1 = leuchtende Sternennacht (für sanftes Mondlicht-Shading). */
 export const botwNight = { value: 0 };
+/** 1 = direkte BotW-Farbkorrektur im Shader aktiv (für schnellen 🔋-Modus ohne EffectComposer!), 0 = PostFX GradeShader aktiv. */
+export const botwGrade = { value: 0 };
 
 export interface BotwMaterialOpts {
   /** Ghibli-/BotW-Laub: sanftes Windrauschen + sonnige Lichtdurchlässigkeit. */
@@ -29,6 +31,7 @@ export function applyBotwToon(mat: THREE.MeshStandardMaterial, opts: BotwMateria
   mat.customProgramCacheKey = () => key;
   mat.onBeforeCompile = (sh) => {
     sh.uniforms.uBotwNight = botwNight;
+    sh.uniforms.uBotwGrade = botwGrade;
     if (foliage) {
       sh.uniforms.uBotwTime = botwTime;
       sh.vertexShader =
@@ -47,7 +50,7 @@ export function applyBotwToon(mat: THREE.MeshStandardMaterial, opts: BotwMateria
     }
 
     sh.fragmentShader =
-      'uniform float uBotwNight;\n' +
+      'uniform float uBotwNight;\nuniform float uBotwGrade;\n' +
       sh.fragmentShader.replace(
         '#include <opaque_fragment>',
         `{
@@ -73,6 +76,14 @@ export function applyBotwToon(mat: THREE.MeshStandardMaterial, opts: BotwMateria
            vec3 rimCol = mix(baseCol, baseCol * 0.65 + vec3(0.22, 0.34, 0.55), uBotwNight);
            outgoingLight += rimCol * fresnel * skyUp * (${rimAmt.toFixed(2)} + uBotwNight * 0.08);
            ${foliage ? 'outgoingLight += baseCol * vec3(0.22, 0.28, 0.08) * sunMix * 0.26 * (1.0 - uBotwNight * 0.75);' : ''}
+
+           // Direkte BotW-Farbkorrektur (knackige Sättigung & warme Lichter/kühle Schatten) auch im schnellen 🔋-Modus!
+           if (uBotwGrade > 0.01) {
+             float gLum = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
+             vec3 graded = mix(vec3(gLum), outgoingLight, 1.14);
+             graded *= mix(vec3(0.95, 0.99, 1.05), vec3(1.06, 1.02, 0.94), smoothstep(0.10, 0.85, gLum));
+             outgoingLight = mix(outgoingLight, graded, uBotwGrade);
+           }
          }
          #include <opaque_fragment>`,
       );
@@ -98,6 +109,7 @@ export function applyTerrainBotwShader(
     sh.uniforms.uRockTex = { value: rockTex };
     sh.uniforms.uSandTex = { value: sandTex ?? rockTex };
     sh.uniforms.uBotwNight = botwNight;
+    sh.uniforms.uBotwGrade = botwGrade;
 
     sh.vertexShader = sh.vertexShader
       .replace(
@@ -120,6 +132,7 @@ export function applyTerrainBotwShader(
          uniform sampler2D uRockTex;
          uniform sampler2D uSandTex;
          uniform float uBotwNight;
+         uniform float uBotwGrade;
          varying vec3 vTerrainWorldPos;
          varying vec3 vTerrainWorldNormal;
          float terrainHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }`,
@@ -209,6 +222,14 @@ export function applyTerrainBotwShader(
            if (isSnow > 0.05 && uBotwNight < 0.7) {
              float glint = step(0.982, terrainHash(floor(wp2 * 6.5) + floor(vViewPosition.xz * 0.35)));
              outgoingLight += vec3(0.95, 0.98, 1.0) * glint * isSnow * sunMix * 0.45 * (1.0 - uBotwNight);
+           }
+
+           // Direkte BotW-Farbkorrektur auf dem Gelände im schnellen 🔋-Modus (0 Extra-Pässe!)
+           if (uBotwGrade > 0.01) {
+             float gLum = dot(outgoingLight, vec3(0.2126, 0.7152, 0.0722));
+             vec3 graded = mix(vec3(gLum), outgoingLight, 1.13);
+             graded *= mix(vec3(0.95, 0.99, 1.05), vec3(1.05, 1.02, 0.94), smoothstep(0.10, 0.85, gLum));
+             outgoingLight = mix(outgoingLight, graded, uBotwGrade);
            }
          }
          #include <opaque_fragment>`,

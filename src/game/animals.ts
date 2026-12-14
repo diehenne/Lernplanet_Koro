@@ -250,6 +250,16 @@ export class VillageAnimals {
     if (!attach()) onModelsReady(() => attach());
   }
 
+  /** Meldet Positionen aller sichtbaren Schafe & Hühner für weiche Kontakt-Schatten. */
+  forEachShadow(cb: (x: number, z: number, radius: number, lift: number) => void): void {
+    for (const s of this.sheep) {
+      if (s.group.visible) cb(s.x, s.z, 0.75, 0);
+    }
+    for (const c of this.chickens) {
+      if (c.group.visible) cb(c.x, c.z, 0.34, c.hop * 0.4);
+    }
+  }
+
   /** Passt Sichtweite & Anzahl aufflatternder Singvögel an Qualitätsstufe an (Schafe & Hühner bleiben alle da!). */
   setProfile(quality: 'low' | 'med' | 'high', mobile: boolean): void {
     const low = quality === 'low';

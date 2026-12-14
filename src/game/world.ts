@@ -12,7 +12,7 @@ import { de } from '../i18n/de';
 import type { Cmd, InputState } from './input';
 import {
   createBridgeSign, createBuilder, createCampfire, createConstructionSite, createBuildItem, createCactus, createDeadTree, createDog, createPuppy, createFruitTree, createHero, createHole, createKorok,
-  createLily, createMountain, createMushroom, createRock, createSignpost, createSlime, createSparkle, createStall,
+  createLily, createMountain, createSignpost, createSlime, createSparkle, createStall,
   createTablet, createTool, createTree, createHouse, applyOutfit, toon,
 } from './characters';
 import {
@@ -24,12 +24,14 @@ import { PostFX, isAndroid, isMobileOrTablet } from './post';
 import { Grass } from './grass';
 import { buildInterior, type Interior, type Obstacle } from './interior';
 import { HeroAnimator, type SurfaceKind } from './heroAnim';
-import { botwTime, botwNight, applyTerrainBotwShader } from './botwShader';
+import { botwTime, botwNight, botwGrade, applyTerrainBotwShader } from './botwShader';
 import { cloneSimpleModel, ensureAvatarModel, onModelsReady, preloadModels, swapGroupContent, type ModelKey } from './models';
 import { PONDS, WaterSystem, waterSurfaceAt } from './water';
 import { WildlifeAndHorizon } from './wildlife';
 import { WeatherAndLife } from './weather';
 import { VillageAnimals } from './animals';
+import { StaticInstancer } from './instancing';
+import { ContactShadows } from './shadows';
 import { ambient } from '../ui/ambient';
 
 const SKY_TINT = new THREE.Color(0.48, 0.72, 1.18);
@@ -334,6 +336,9 @@ export class World {
   private wildlife!: WildlifeAndHorizon;
   private weather!: WeatherAndLife;
   private animals!: VillageAnimals;
+  private instancer = new StaticInstancer();
+  private contactShadows = new ContactShadows();
+  private terrainChunks: Array<{ mesh: THREE.Mesh; cx: number; cz: number; halfR: number }> = [];
   private sunDir = new THREE.Vector3(0.45, 0.72, 0.38).normalize();
   private moonDir = new THREE.Vector3(-0.45, 0.62, -0.38).normalize();
   private sunColNow = new THREE.Color(0xfff0d0);
@@ -419,7 +424,11 @@ export class World {
     this.scene.add(this.worldGroup, this.builtGroup, this.holeGroup, this.interiorGroup);
     this.interiorGroup.visible = false;
 
-    this.buildWorld();
+    this.buildWorld(mobile);
+    this.worldGroup.add(this.instancer.group);
+    this.worldGroup.add(this.contactShadows.group);
+    this.instancer.finalize();
+    this.contactShadows.finalize();
     // Kompakter Nachtlicht-Pool (max. 2 Punktlichter auf Mobile, 3 auf Desktop → vermeidet teure 10er-Lichtschleifen im Shader!)
     const poolSize = mobile ? 2 : 3;
     for (let i = 0; i < poolSize; i++) {
@@ -473,13 +482,16 @@ export class World {
       if (!this.motesEnabled) this.motes.visible = false;
       this.cloudActivePuffs = low ? this.cloudCountLow : this.cloudPuffs.length;
       this.clouds.count = this.cloudActivePuffs;
+      // Direkte BotW-Farbkorrektur im Shader für den schnellen 🔋-Modus (0 Extra-Renderpässe!)
+      botwGrade.value = low ? 1 : 0;
       // Im 🔋-Modus Shadow-Map nur jeden 2. Frame neu rendern -> halbiert Schattenkosten bei gleicher Optik!
       this.shadowThrottle = low;
       this.renderer.shadowMap.autoUpdate = !low;
       if (low) this.renderer.shadowMap.needsUpdate = true;
-      this.cullDist = isMob && low ? 42 : (isMob || low ? 56 : CULL);
-      this.fogNear = isMob && low ? 26 : (isMob || low ? 32 : 44);
-      this.fogFar = isMob && low ? 62 : (isMob || low ? 78 : 112);
+      // Dank Terrain-Chunking & GPU-Instancing können wir auch auf Tablets wieder angenehm weit sehen!
+      this.cullDist = isMob && low ? 50 : (isMob || low ? 62 : CULL);
+      this.fogNear = isMob && low ? 30 : (isMob || low ? 36 : 44);
+      this.fogFar = isMob && low ? 72 : (isMob || low ? 86 : 112);
     };
     this.post.onQualityChange = applyPerfProfile;
     applyPerfProfile(this.post.quality, this.post.mobile);
@@ -719,38 +731,17 @@ export class World {
 
   // ---------------------------------------------------------------- Aufbau
 
-  private buildWorld(): void {
+  private buildWorld(mobile = false): void {
     const g = this.worldGroup;
     const size = X1 - X0 + 24;
     const depth = Z1 - Z0 + 24;
-    const geo = new THREE.PlaneGeometry(size, depth, Math.round(size), Math.round(depth));
-    geo.rotateX(-Math.PI / 2);
-    geo.translate(0, 0, (Z0 + Z1) / 2);
-    const pos = geo.attributes.position;
-    const colors = new Float32Array(pos.count * 3);
-    const c = new THREE.Color();
-    for (let i = 0; i < pos.count; i++) {
-      const hx = pos.getX(i), hz = pos.getZ(i);
-      const h = heightAt(hx, hz);
-      pos.setY(i, h);
-      blend(hx, hz, (op) => new THREE.Color(THEMES[op].ground), c);
-      c.lerp(NORTH_GREEN, smoothstep(62, 92, Math.max(Math.abs(hx), Math.abs(hz))));
-      for (const ar of AREAS) {
-        if (ar.id === 'english') continue;
-        const d = Math.hypot(hx - ar.center.x, hz - ar.center.z);
-        if (d < 40) c.lerp(this.tmp.setHex(ar.ground).multiplyScalar(0.8), 0.55 * (1 - smoothstep(24, 40, d)));
-      }
-      // Höhen heller, Täler dunkler
-      const k = 1 + Math.max(-0.2, Math.min(0.25, h * 0.05));
-      c.multiplyScalar(k);
-      colors.set([c.r, c.g, c.b], i * 3);
-    }
-    geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-    geo.computeVertexNormals();
+    const minX = (X0 + X1) / 2 - size / 2;
+    const minZ = (Z0 + Z1) / 2 - depth / 2;
+
     const tex = groundTexture();
-    tex.repeat.set(size / 5.5, depth / 5.5);
+    tex.repeat.set(1, 1);
     const norm = groundNormal();
-    norm.repeat.set(size / 5.5, depth / 5.5);
+    norm.repeat.set(1, 1);
     const groundMat = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
@@ -760,9 +751,69 @@ export class World {
       metalness: 0,
     });
     applyTerrainBotwShader(groundMat, rockTexture(), pathTexture());
-    const ground = new THREE.Mesh(geo, groundMat);
-    ground.receiveShadow = true;
-    g.add(ground);
+
+    // Terrain-Chunking: 6 × 5 = 30 nahtlose Kacheln mit analytischen Normalen → ~85 % weniger Dreiecke pro Frame!
+    const chunksX = 6;
+    const chunksZ = 5;
+    const chunkW = size / chunksX;
+    const chunkD = depth / chunksZ;
+    const step = mobile ? 1.5 : 1.0;
+    const segsX = Math.max(12, Math.round(chunkW / step));
+    const segsZ = Math.max(12, Math.round(chunkD / step));
+    const halfR = Math.hypot(chunkW * 0.5, chunkD * 0.5);
+    const c = new THREE.Color();
+    const nVec = new THREE.Vector3();
+    const eps = 0.45;
+
+    for (let iz = 0; iz < chunksZ; iz++) {
+      for (let ix = 0; ix < chunksX; ix++) {
+        const cx = minX + (ix + 0.5) * chunkW;
+        const cz = minZ + (iz + 0.5) * chunkD;
+        const geo = new THREE.PlaneGeometry(chunkW, chunkD, segsX, segsZ);
+        geo.rotateX(-Math.PI / 2);
+        const pos = geo.attributes.position;
+        const uv = geo.attributes.uv;
+        const normals = new Float32Array(pos.count * 3);
+        const colors = new Float32Array(pos.count * 3);
+        for (let i = 0; i < pos.count; i++) {
+          const hx = cx + pos.getX(i);
+          const hz = cz + pos.getZ(i);
+          const h = heightAt(hx, hz);
+          pos.setY(i, h);
+          // Welt-UVs → 100 % nahtlose Textur über alle Kachelgrenzen!
+          uv.setXY(i, hx / 5.5, -hz / 5.5);
+          // Analytische Normale direkt aus dem Höhenfeld → 100 % unsichtbare Kachelgrenzen!
+          const dhx = (heightAt(hx + eps, hz) - heightAt(hx - eps, hz)) / (2 * eps);
+          const dhz = (heightAt(hx, hz + eps) - heightAt(hx, hz - eps)) / (2 * eps);
+          nVec.set(-dhx, 1, -dhz).normalize();
+          normals[i * 3] = nVec.x;
+          normals[i * 3 + 1] = nVec.y;
+          normals[i * 3 + 2] = nVec.z;
+
+          blend(hx, hz, (op) => new THREE.Color(THEMES[op].ground), c);
+          c.lerp(NORTH_GREEN, smoothstep(62, 92, Math.max(Math.abs(hx), Math.abs(hz))));
+          for (const ar of AREAS) {
+            if (ar.id === 'english') continue;
+            const d = Math.hypot(hx - ar.center.x, hz - ar.center.z);
+            if (d < 40) c.lerp(this.tmp.setHex(ar.ground).multiplyScalar(0.8), 0.55 * (1 - smoothstep(24, 40, d)));
+          }
+          // Höhen heller, Täler dunkler
+          const k = 1 + Math.max(-0.2, Math.min(0.25, h * 0.05));
+          c.multiplyScalar(k);
+          colors.set([c.r, c.g, c.b], i * 3);
+        }
+        geo.setAttribute('normal', new THREE.BufferAttribute(normals, 3));
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geo.computeBoundingSphere();
+        const chunk = new THREE.Mesh(geo, groundMat);
+        chunk.position.set(cx, 0, cz);
+        chunk.receiveShadow = true;
+        chunk.matrixAutoUpdate = false;
+        chunk.updateMatrix();
+        g.add(chunk);
+        this.terrainChunks.push({ mesh: chunk, cx, cz, halfR });
+      }
+    }
 
     const flat = (r: number, x: number, z: number, color: number) => {
       const geo = new THREE.RingGeometry(0.01, r, 40, 6);
@@ -848,12 +899,47 @@ export class World {
     }
   }
 
+  /** Registriert ein instanziiertes statisches Natur-Objekt (Fels/Pilz) mit Kollision & weichem Kontakt-Schatten. */
+  private addInstancedProp(
+    key: 'rock_botw' | 'mushroom_botw',
+    x: number,
+    z: number,
+    scale: number,
+    r: number,
+    h: number,
+    rot: number,
+    tint?: number,
+  ): void {
+    const y = heightAt(x, z);
+    this.instancer.add(key, x, y, z, scale, rot, tint);
+    this.contactShadows.addStatic(x, z, Math.max(0.55, r * scale * 1.15));
+    if (r > 0) {
+      this.obstacles.push({ x, z, r: r * scale, h, kind: 'solid' });
+    }
+  }
+
   private addDecor(obj: THREE.Object3D, x: number, z: number, scale = 1, r = 0, h = 99, kind?: 'tree' | 'cactus' | 'solid' | 'tower', rot = 0): Obstacle | null {
     obj.position.set(x, heightAt(x, z), z);
     obj.scale.setScalar(scale);
     obj.rotation.y = rot;
     this.worldGroup.add(obj);
     this.decor.push({ obj, x, z });
+    // Weicher BotW-Kontaktschatten unter großen Objekten (Bäume, Häuser, Türme, Felsen, Stände, NPCs)
+    if (kind === 'tree') {
+      this.contactShadows.addStatic(x, z, 2.05 * scale);
+    } else if (kind === 'cactus') {
+      this.contactShadows.addStatic(x, z, 0.95 * scale);
+    } else if (kind === 'tower') {
+      this.contactShadows.addStatic(x, z, 2.35 * scale);
+    } else if (r >= 0.45) {
+      this.contactShadows.addStatic(x, z, Math.min(3.0, r * scale * 1.45));
+    }
+    // Statische, unbewegliche Deko-Objekte einfrieren (spart CPU-Matrix-Updates pro Frame!)
+    const dynamicObj = kind === 'tree' || kind === 'cactus' || obj.userData.kid || obj.userData.tail || obj.userData.head;
+    if (!dynamicObj) {
+      obj.updateMatrix();
+      obj.matrixAutoUpdate = false;
+    }
     if (r <= 0) return null;
     if (h < 2) {
       // Standfläche = tatsächliche Oberkante des Modells (leicht abgesenkt wegen der unebenen Form)
@@ -1200,22 +1286,22 @@ export class World {
       if (op === 'add') {
         const s = 0.8 + rng();
         if (!free(p, 0, 0.45 * s)) continue;
-        this.addDecor(createMushroom(), p.x, p.z, s, 0.45, 0.65, 'solid', rot);
+        this.addInstancedProp('mushroom_botw', p.x, p.z, s, 0.45, 0.65, rot);
       } else if (op === 'sub') {
         const s = 0.7 + rng() * 0.6;
         if (!free(p, 0, 1.05 * s)) continue;
-        this.addDecor(createRock(rng, 0xa9b4c4), p.x, p.z, s, 1.05, 0.95 * s, 'solid', rot);
+        this.addInstancedProp('rock_botw', p.x, p.z, s, 1.05, 0.95 * s, rot, 0xa9b4c4);
       } else if (op === 'mul') {
         const s = 0.6 + rng() * 0.8;
         if (!free(p, 0, 1.05 * s)) continue;
-        this.addDecor(createRock(rng, 0xd9a35a), p.x, p.z, s, 1.05, 0.95 * s, 'solid', rot);
+        this.addInstancedProp('rock_botw', p.x, p.z, s, 1.05, 0.95 * s, rot, 0xd9a35a);
       } else if (i % 2) {
         if (!free(p, 0, 0.5)) continue;
         this.addDecor(createLily(), p.x, p.z, 0.9 + rng() * 0.8, 0, 0, undefined, rot);
       } else {
         const s = 0.9 + rng() * 0.8;
         if (!free(p, 0, 0.45 * s)) continue;
-        this.addDecor(createMushroom(0xb070e0), p.x, p.z, s, 0.45, 0.65, 'solid', rot);
+        this.addInstancedProp('mushroom_botw', p.x, p.z, s, 0.45, 0.65, rot, 0xb070e0);
       }
     }
     for (let i = 0; i < 6; i++) {
@@ -1307,11 +1393,11 @@ export class World {
       if (k === 0) {
         const s = 0.8 + rng() * 0.7;
         if (!this.isSpotFree(x, z, 1.05 * s)) continue;
-        this.addDecor(createRock(rng, 0xa9b0a0), x, z, s, 1.05, 0.95 * s, 'solid', rng() * 6);
+        this.addInstancedProp('rock_botw', x, z, s, 1.05, 0.95 * s, rng() * 6, 0xa9b0a0);
       } else if (k === 1) {
         const s = 0.8 + rng();
         if (!this.isSpotFree(x, z, 0.45 * s)) continue;
-        this.addDecor(createMushroom(), x, z, s, 0.45, 0.65, 'solid', rng() * 6);
+        this.addInstancedProp('mushroom_botw', x, z, s, 0.45, 0.65, rng() * 6);
       } else {
         const s = 0.9 + rng() * 0.5;
         if (!this.isSpotFree(x, z, 0.7 * s)) continue;
@@ -1440,11 +1526,11 @@ export class World {
       if (i % 5 === 0) {
         const s = 0.8 + rng() * 0.6;
         if (!this.isSpotFree(x, z, 1.05 * s)) continue;
-        this.addDecor(createRock(rng, 0xb8c0c8), x, z, s, 1.05, 0.95 * s, 'solid', rng() * 6);
+        this.addInstancedProp('rock_botw', x, z, s, 1.05, 0.95 * s, rng() * 6, 0xb8c0c8);
       } else if (i % 5 === 1) {
         const s = 0.8 + rng();
         if (!this.isSpotFree(x, z, 0.45 * s)) continue;
-        this.addDecor(createMushroom(), x, z, s, 0.45, 0.65, 'solid', rng() * 6);
+        this.addInstancedProp('mushroom_botw', x, z, s, 0.45, 0.65, rng() * 6);
       } else {
         const s = 0.9 + rng() * 0.5;
         if (!this.isSpotFree(x, z, 0.7 * s)) continue;
@@ -3283,24 +3369,27 @@ export class World {
     if (this.frameNo % 6 === 0 && !this.inside) {
       const cull = this.cullDist;
       for (const d of this.decor) d.obj.visible = Math.abs(d.x - p.x) < cull && Math.abs(d.z - p.z) < cull && Math.hypot(d.x - p.x, d.z - p.z) < cull;
+      const chunkCull = this.fogFar + 18;
+      for (const ch of this.terrainChunks) {
+        ch.mesh.visible = Math.hypot(ch.cx - p.x, ch.cz - p.z) < chunkCull + ch.halfR;
+      }
       for (const s of this.spots) if (this.profile?.found.includes(s.id)) s.obj.visible = false;
     }
     this.grass.update(p.x, p.z, this.t, !this.inside, this.companion.position.x, this.companion.position.z);
     if (!this.inside) {
       this.updateMotes();
+      // Laub-Wind läuft bereits 100 % auf der GPU → auf der CPU nur noch aktiv geschüttelte Bäume/Kakteen kippen!
       for (const o of this.obstacles) {
-        if ((o.kind !== 'tree' && o.kind !== 'cactus') || !o.obj || !o.obj.visible) continue;
-        let wx = o.kind === 'tree' ? Math.cos(this.t * 1.1 + o.z * 0.6) * 0.02 : 0;
-        let wz = o.kind === 'tree' ? Math.sin(this.t * 1.3 + o.x * 0.7) * 0.02 : 0;
-        if (o.shakeT && o.shakeT > 0) {
-          o.shakeT = Math.max(0, o.shakeT - dt);
-          const env = o.shakeT / 0.44;
-          const vib = Math.sin(o.shakeT * 52) * 0.14 * env;
-          wx += (o.shakeDz ?? 0) * vib;
-          wz -= (o.shakeDx ?? 1) * vib;
+        if (!o.shakeT || o.shakeT <= 0 || !o.obj) continue;
+        o.shakeT = Math.max(0, o.shakeT - dt);
+        const env = o.shakeT / 0.44;
+        const vib = Math.sin(o.shakeT * 52) * 0.14 * env;
+        o.obj.rotation.x = (o.shakeDz ?? 0) * vib;
+        o.obj.rotation.z = -(o.shakeDx ?? 1) * vib;
+        if (o.shakeT <= 0) {
+          o.obj.rotation.x = 0;
+          o.obj.rotation.z = 0;
         }
-        o.obj.rotation.z = wz;
-        o.obj.rotation.x = wx;
       }
     }
     // Voller, märchenhafter Tag-/Goldene-Stunde-/Sternennacht-Zyklus (7 Minuten; am Lagerfeuer direkt wählbar!)
@@ -3379,6 +3468,21 @@ export class World {
     this.wildlife.update(this.t, this.camera.position, p, this.skyColor, this.sunColNow, lightDir, Math.max(0.15, sunHeight * (1 - night * 0.7)), !this.inside);
     this.weather.update(dt, this.t, p, this.biome, night, !this.inside);
     this.animals.update(dt, this.t, p, !this.inside);
+
+    // Dynamische weiche BotW-Kontakt-Schatten für Held, Welpe, Dorf-Tiere & Schleime (1 Draw-Call!)
+    this.contactShadows.beginDynamic(!this.inside, night);
+    if (!this.inside) {
+      this.contactShadows.pushDynamic(p.x, p.z, 0.72, Math.max(0, p.y - this.gy));
+      const cpPos = this.companion.position;
+      this.contactShadows.pushDynamic(cpPos.x, cpPos.z, 0.52, Math.max(0, cpPos.y - heightAt(cpPos.x, cpPos.z)));
+      this.animals.forEachShadow((ax, az, ar, lift) => this.contactShadows.pushDynamic(ax, az, ar, lift));
+      for (const e of this.enemies) {
+        if (e.dead <= 0 && e.hp > 0 && Math.hypot(e.x - p.x, e.z - p.z) < 42) {
+          this.contactShadows.pushDynamic(e.x, e.z, 0.72, 0);
+        }
+      }
+    }
+    this.contactShadows.endDynamic();
 
     // BotW-Naturklänge & seltene Klavier-Akzente aktualisieren
     const nearPond = !this.inside && (Math.hypot(p.x, p.z + 0.5) < 8 || PONDS.some((pd) => Math.hypot(p.x - pd.x, p.z - pd.z) < Math.max(pd.rx, pd.rz) + 5));
