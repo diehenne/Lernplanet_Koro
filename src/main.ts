@@ -645,6 +645,10 @@ function command(c: Cmd): void {
 world.onCommand = command;
 world.onContext = applyContext;
 world.onNotice = toast;
+world.onQuality = (q) => {
+  const el = document.getElementById('gfx');
+  if (el) el.textContent = GFX[q] ?? '✨';
+};
 world.onChange = () => {
   save();
   updateHud();

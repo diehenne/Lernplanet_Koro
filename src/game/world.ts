@@ -247,6 +247,7 @@ export class World {
   onTalk: (kid: string) => void = () => {};
   onFire: () => void = () => {};
   onHurt: () => void = () => {};
+  onQuality: (q: 'low' | 'med' | 'high') => void = () => {};
 
   private worldGroup = new THREE.Group();
   private builtGroup = new THREE.Group();
@@ -509,10 +510,18 @@ export class World {
       this.cullDist = fastAndroid ? 68 : (isMob ? 84 : 104);
       this.fogNear = fastAndroid ? 46 : (isMob ? 54 : 62);
       this.fogFar = fastAndroid ? 104 : (isMob ? 124 : 148);
+      this.onQuality(q);
     };
     this.post.onQualityChange = applyPerfProfile;
     applyPerfProfile(this.post.quality, this.post.mobile);
-    preloadModels();
+    this.post.setLoading(true);
+    preloadModels().then(() => {
+      // Einmaliges Shader-Warmup, sobald alle 3D-Modelle im Scene-Graph sind -> eliminiert Ruckler beim ersten Umschauen!
+      requestAnimationFrame(() => {
+        this.renderer.compile(this.scene, this.camera);
+        this.post.setLoading(false);
+      });
+    });
     onModelsReady(() => {
       this.setAvatar(this.heroAvatar, true);
       if (this.profile) {

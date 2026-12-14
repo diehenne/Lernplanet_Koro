@@ -48,6 +48,8 @@ export class PostFX {
   quality: Quality;
   onQualityChange: (q: Quality, mobile: boolean) => void = () => {};
   private slow = 0;
+  private loading = true;
+  private warmupHold = 3.0;
   private ratio: number;
 
   constructor(
@@ -123,14 +125,30 @@ export class PostFX {
     }
   }
 
-  // Schlechte Bildrate -> schaltet Effekte stufenweise runter (high -> med -> low), behält aber die scharfe Auflösung!
-  render(dt: number): void {
-    if (dt > 0.042) this.slow++;
-    else if (dt < 0.028) this.slow = Math.max(0, this.slow - 1);
-    if (this.slow > 40) {
+  /** Pausiert automatisches Herunterschalten während des ersten Modell-Ladens & Shader-Warmups. */
+  setLoading(busy: boolean): void {
+    this.loading = busy;
+    if (!busy) {
       this.slow = 0;
-      if (this.quality === 'high') this.setQuality('med');
-      else if (this.quality === 'med') this.setQuality('low');
+      this.warmupHold = 2.5;
+    }
+  }
+
+  // Schlechte Bildrate -> schaltet Effekte stufenweise runter (high -> med -> low), aber erst nach Abschluss des Ladens!
+  render(dt: number): void {
+    if (this.loading) {
+      this.slow = 0;
+    } else if (this.warmupHold > 0) {
+      this.warmupHold -= dt;
+      this.slow = 0;
+    } else {
+      if (dt > 0.042) this.slow++;
+      else if (dt < 0.028) this.slow = Math.max(0, this.slow - 1);
+      if (this.slow > 40) {
+        this.slow = 0;
+        if (this.quality === 'high') this.setQuality('med');
+        else if (this.quality === 'med') this.setQuality('low');
+      }
     }
     // Auf 'low' (🔋) direkt ohne teuren EffectComposer/Bloom rendern -> scharf durch natives Antialiasing + maximal schnell!
     if (this.quality === 'low') {

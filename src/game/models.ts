@@ -66,44 +66,49 @@ export const AVATAR_MODEL: Record<string, ModelKey> = {
   '🐧': 'hero_penguin',
 };
 
-const CORE_MODELS: ModelKey[] = [
+/** Phase 1: Sofort am Marktplatz & rund um den Start sichtbare Kern-Modelle. */
+const FAST_MODELS: ModelKey[] = [
   'hero_fox',
   'puppy',
   'korok',
-  'slime',
-  'house_botw',
   'tree_ghibli',
   'tree_pine',
+  'rock_botw',
+  'mushroom_botw',
+  'house_botw',
+  'fountain_botw',
+  'signpost_botw',
+  'lantern_botw',
+  'ruin_arch',
+  'tower_lookout',
+  'bridge_wood',
+];
+
+/** Phase 2: Entfernte Biome, Dorf-Tiere, Werkzeuge & Lernbereiche (werden sanft im Hintergrund nachgeladen). */
+const EXTRA_MODELS: ModelKey[] = [
+  'swamp_tree',
+  'cactus_botw',
+  'slime',
+  'sheep_botw',
+  'chicken_botw',
+  'meadow_bird',
   'stall_botw',
   'chest_botw',
-  'rock_botw',
   'campfire_botw',
-  'lantern_botw',
-  'signpost_botw',
-  'ruin_arch',
-  'bridge_wood',
-  'tower_lookout',
   'stump_botw',
   'log_botw',
   'glider_leaf',
   'shrine_tablet',
   'portal_gate',
-  'fountain_botw',
-  'cactus_botw',
-  'swamp_tree',
   'bow_botw',
+  'bello_dog',
+  'builder_npc',
+  'bridge_sign',
   'area_english',
   'area_german',
   'area_general',
   'area_sudoku',
   'area_puzzle',
-  'bello_dog',
-  'builder_npc',
-  'mushroom_botw',
-  'bridge_sign',
-  'sheep_botw',
-  'chicken_botw',
-  'meadow_bird',
 ];
 
 const cache: Partial<Record<ModelKey, THREE.Group>> = {};
@@ -320,7 +325,29 @@ export function loadModel(key: ModelKey): Promise<THREE.Group | null> {
   return inflight[key]!;
 }
 
-/** Lädt alle Kern-Weltmodelle parallel im Hintergrund (GitHub-Pages-sicher über BASE_URL). */
+function nextFrame(): Promise<void> {
+  return new Promise((resolve) => requestAnimationFrame(() => resolve()));
+}
+
+function pauseMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** Arbeitet Ready-Callbacks sanft in kleinen 8er-Portionen pro Frame ab (verhindert 300ms-Lag-Spikes!). */
+async function flushListenersGentle(): Promise<void> {
+  const batch = listeners.splice(0);
+  for (let i = 0; i < batch.length; i += 8) {
+    const slice = batch.slice(i, i + 8);
+    for (const cb of slice) cb();
+    if (i + 8 < batch.length) await nextFrame();
+  }
+}
+
+/**
+ * Gestaffeltes 2-Phasen-Laden ohne Start-Ruckler:
+ * 1) Kern-Modelle (Marktplatz/Wald) in sanften 4er-Paketen
+ * 2) Entfernte Biome, Dorf-Tiere & Lernbereiche in ruhigen 2er-Paketen im Hintergrund
+ */
 export function preloadModels(): Promise<void> {
   if (corePromise) return corePromise;
   if ((typeof __SINGLE__ !== 'undefined' && __SINGLE__) || typeof window === 'undefined') {
@@ -329,11 +356,25 @@ export function preloadModels(): Promise<void> {
     return corePromise;
   }
 
-  corePromise = Promise.all(CORE_MODELS.map((k) => loadModel(k))).then(() => {
+  corePromise = (async () => {
+    // Phase 1: Kern-Modelle zügig in 4er-Gruppen (ohne den Haupt-Thread zu blockieren)
+    for (let i = 0; i < FAST_MODELS.length; i += 4) {
+      await Promise.all(FAST_MODELS.slice(i, i + 4).map((k) => loadModel(k)));
+      await nextFrame();
+    }
+    // Phase 2: Restliche Modelle ruhig in 2er-Gruppen nachladen
+    for (let i = 0; i < EXTRA_MODELS.length; i += 2) {
+      await Promise.all(EXTRA_MODELS.slice(i, i + 2).map((k) => loadModel(k)));
+      await pauseMs(28);
+    }
     coreLoaded = true;
-    for (const cb of listeners.splice(0)) cb();
-  });
+    await flushListenersGentle();
+  })();
   return corePromise;
+}
+
+export function areModelsReady(): boolean {
+  return coreLoaded;
 }
 
 /** Lädt das passende Tier-Held-Modell für ein gewähltes Avatar-Emoji (falls nicht schon im Cache). */
