@@ -40,6 +40,7 @@ export interface Ctx {
   pickup: boolean;
   canGlide?: boolean;
   aiming?: boolean;
+  aimLocked?: boolean;
 }
 
 interface Theme {
@@ -279,7 +280,11 @@ export class World {
   private gy = 0;
   private camYaw = 0;
   private camElev = 0.56;
+  private aimPitch = 0.08;
   private camDistNow = 9.4;
+  private camLookNow = new THREE.Vector3();
+  private aimRayDir = new THREE.Vector3();
+  private aimTargetPos = new THREE.Vector3();
   private baseFov = 50;
   private shake = 0;
   private hitStopT = 0;
@@ -1945,39 +1950,96 @@ export class World {
     }
   }
 
-  /** Verschießt einen leuchtenden Pfeil mit sanfter Zielhilfe (ideal für iPad & Kinder!). */
+  /** True, wenn der Held draußen den Bogen bereit hält (Über-die-Schulter-Fadenkreuz-Modus). */
+  private isBowAiming(): boolean {
+    return !this.inside && this.profile?.tool === 'bow' && !this.climbing && !this.gliding;
+  }
+
+  /**
+   * Berechnet den exakten 3D-Zielpunkt in der Mitte des Fadenkreuzes (Kamera-Mittelstrahl).
+   * Prüft zuerst Ziel-Ballons & Schleime nahe dem Fadenkreuz-Strahl, sonst Gelände-Schnittpunkt.
+   */
+  private computeBowAim(): { point: THREE.Vector3; locked: boolean } {
+    this.camera.updateMatrixWorld();
+    const ro = this.camera.position;
+    const rd = this.camera.getWorldDirection(this.aimRayDir);
+
+    let bestDist = Infinity;
+    let locked = false;
+    const out = this.aimTargetPos;
+
+    // 1. Ziel-Ballons & Schleime prüfen, die im/nahe am Fadenkreuz liegen
+    const checkTarget = (tx: number, ty: number, tz: number, tol: number) => {
+      const dx = tx - ro.x, dy = ty - ro.y, dz = tz - ro.z;
+      const proj = dx * rd.x + dy * rd.y + dz * rd.z;
+      if (proj < 2.2 || proj > 50) return;
+      const px = dx - rd.x * proj;
+      const py = dy - rd.y * proj;
+      const pz = dz - rd.z * proj;
+      const perp = Math.hypot(px, py, pz);
+      if (perp > tol) return;
+      const score = perp * 8 + proj * 0.15;
+      if (score < bestDist) {
+        bestDist = score;
+        out.set(tx, ty, tz);
+        locked = true;
+      }
+    };
+    for (const tg of this.targets) {
+      if (tg.respawn <= 0 && tg.obj.visible) checkTarget(tg.x, tg.obj.position.y, tg.z, 1.35);
+    }
+    for (const e of this.enemies) {
+      if (e.dead <= 0 && e.hp > 0) checkTarget(e.x, heightAt(e.x, e.z) + 0.65, e.z, 1.25);
+    }
+    if (locked) return { point: out, locked: true };
+
+    // 2. Kein Ziel direkt erfasst -> exakter Punkt auf dem Fadenkreuz-Strahl (Gelände-Schnittpunkt oder 42m voraus)
+    for (let d = 5; d <= 44; d += 0.9) {
+      const x = ro.x + rd.x * d;
+      const y = ro.y + rd.y * d;
+      const z = ro.z + rd.z * d;
+      if (y <= heightAt(x, z) + 0.08) {
+        out.set(x, y, z);
+        return { point: out, locked: false };
+      }
+    }
+    out.set(ro.x + rd.x * 42, ro.y + rd.y * 42, ro.z + rd.z * 42);
+    return { point: out, locked: false };
+  }
+
+  /** Verschießt einen leuchtenden Pfeil exakt dorthin, wo das Fadenkreuz hinzeigt! */
   private shootBow(): void {
     if (this.inside) return;
     sfx('bow');
     const p = this.hero.position;
-    let yaw = this.hero.rotation.y;
-    let pitch = 0.08;
+    const { point } = this.computeBowAim();
 
-    // Sanfte Zielhilfe auf Schleime & Ziel-Ballons im 22°-Kegel vor dem Helden
-    let bestScore = Infinity;
-    const fx = Math.sin(yaw), fz = Math.cos(yaw);
-    const sx = p.x + fx * 0.65, sy = p.y + 1.15, sz = p.z + fz * 0.65;
-    const considerAim = (tx: number, ty: number, tz: number) => {
-      const dx = tx - sx, dz = tz - sz;
-      const hd = Math.hypot(dx, dz);
-      if (hd < 1.2 || hd > 28) return;
-      const dot = (dx * fx + dz * fz) / hd;
-      if (dot < 0.88) return;
-      if (hd < bestScore) {
-        bestScore = hd;
-        yaw = Math.atan2(dx, dz);
-        const flightT = hd / 24;
-        const dropComp = 0.5 * 9.5 * flightT * flightT;
-        pitch = Math.max(-0.35, Math.min(0.65, Math.atan2(ty + dropComp - sy, hd)));
-      }
-    };
-    for (const e of this.enemies) if (e.dead <= 0 && e.hp > 0) considerAim(e.x, heightAt(e.x, e.z) + 0.65, e.z);
-    for (const tg of this.targets) if (tg.respawn <= 0) considerAim(tg.x, tg.baseY, tg.z);
+    // Helden sofort in Schussrichtung drehen
+    const toTargetX = point.x - p.x;
+    const toTargetZ = point.z - p.z;
+    if (Math.hypot(toTargetX, toTargetZ) > 0.05) {
+      this.hero.rotation.y = Math.atan2(toTargetX, toTargetZ);
+    }
 
-    const spd = 24;
-    const vx = Math.sin(yaw) * Math.cos(pitch) * spd;
-    const vy = Math.sin(pitch) * spd;
-    const vz = Math.cos(yaw) * Math.cos(pitch) * spd;
+    const fx = Math.sin(this.hero.rotation.y);
+    const fz = Math.cos(this.hero.rotation.y);
+    const sx = p.x + fx * 0.62;
+    const sy = p.y + 1.22;
+    const sz = p.z + fz * 0.62;
+
+    const dx = point.x - sx;
+    const dy = point.y - sy;
+    const dz = point.z - sz;
+    const dist = Math.max(1, Math.hypot(dx, dy, dz));
+    const spd = 30;
+    const g = 6.5;
+    const flightT = Math.min(1.6, dist / spd);
+    // Exakte Schwerkraft-Kompensation, damit der Pfeil genau im Fadenkreuz einschlägt!
+    const aimDy = dy + 0.5 * g * flightT * flightT;
+    const aimLen = Math.hypot(dx, aimDy, dz) || 1;
+    const vx = (dx / aimLen) * spd;
+    const vy = (aimDy / aimLen) * spd;
+    const vz = (dz / aimLen) * spd;
 
     const arrow = new THREE.Group();
     const shaft = new THREE.Mesh(
@@ -2264,8 +2326,15 @@ export class World {
     if (!this.paused && this.profile) {
       const { x, y, run } = this.input;
       if (!this.inside) {
-        this.camYaw -= this.input.lookX * rawDt * 2.4;
-        this.camElev = Math.min(1.25, Math.max(0.06, this.camElev + this.input.lookY * rawDt * 1.6));
+        if (this.isBowAiming()) {
+          // Im Bogen-Modus bewegt der rechte Stick (oder Touch-Wischen rechts) das Fadenkreuz direkt in alle Richtungen!
+          this.camYaw -= this.input.lookX * rawDt * 2.05;
+          this.aimPitch = Math.min(0.68, Math.max(-0.48, this.aimPitch - this.input.lookY * rawDt * 1.45));
+        } else {
+          this.camYaw -= this.input.lookX * rawDt * 2.4;
+          this.camElev = Math.min(1.25, Math.max(0.06, this.camElev + this.input.lookY * rawDt * 1.6));
+          this.aimPitch += (0.08 - this.aimPitch) * Math.min(1, rawDt * 4);
+        }
       }
       const mx = x;
       const len = Math.hypot(mx, y);
@@ -3130,7 +3199,7 @@ export class World {
     for (let i = this.arrows.length - 1; i >= 0; i--) {
       const a = this.arrows[i];
       a.t += dt;
-      a.vy -= 9.5 * dt;
+      a.vy -= 6.5 * dt;
       a.x += a.vx * dt;
       a.y += a.vy * dt;
       a.z += a.vz * dt;
@@ -3326,33 +3395,69 @@ export class World {
     });
 
     const cp = this.hero.position;
-    // Dynamische, nähere BotW-Kamera: näher beim Erkunden, weiter beim Gleiten, leichte FOV-Dynamik + Mikro-Camera-Shake!
+    const bowAim = this.isBowAiming();
+    // Dynamische BotW-Kamera: im Bogen-Modus Über-die-Schulter genau auf das Fadenkreuz gerichtet!
     const spd = Math.hypot(this.vx, this.vz);
-    const sprinting = !this.inside && !this.climbing && !this.gliding && this.input.run && spd > 5.5;
-    const wantDist = this.gliding ? 11.4 : this.climbing ? 8.0 : sprinting ? 9.9 : 9.2;
-    this.camDistNow += (wantDist - this.camDistNow) * Math.min(1, dt * 4.5);
+    const sprinting = !this.inside && !this.climbing && !this.gliding && !bowAim && this.input.run && spd > 5.5;
+    const wantDist = bowAim ? 4.3 : this.gliding ? 11.4 : this.climbing ? 8.0 : sprinting ? 9.9 : 9.2;
+    this.camDistNow += (wantDist - this.camDistNow) * Math.min(1, dt * (bowAim ? 7.5 : 4.5));
 
-    const wantFov = this.inside ? this.baseFov : this.baseFov + (this.gliding ? 6.5 : sprinting ? 4.2 : 0);
+    const wantFov = this.inside ? this.baseFov : this.baseFov + (bowAim ? -5.0 : this.gliding ? 6.5 : sprinting ? 4.2 : 0);
     if (Math.abs(this.camera.fov - wantFov) > 0.05) {
-      this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 5.0);
+      this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 6.0);
       this.camera.updateProjectionMatrix();
     }
 
-    const focusY = this.inside ? 0.6 : cp.y + (this.climbing ? 1.85 : this.gliding ? 1.55 : 1.25);
-    const camElevEff = this.climbing ? Math.max(0.28, this.camElev - 0.14) : this.camElev;
-    const goal = this.inside
-      ? new THREE.Vector3(this.current()!.ox + (cp.x - this.current()!.ox) * 0.3, 6.6, 7.6)
-      : new THREE.Vector3(
+    let goal: THREE.Vector3;
+    let lookGoal: THREE.Vector3;
+
+    if (this.inside) {
+      goal = new THREE.Vector3(this.current()!.ox + (cp.x - this.current()!.ox) * 0.3, 6.6, 7.6);
+      lookGoal = new THREE.Vector3(goal.x, 0.6, 0.3);
+    } else if (bowAim) {
+      // Über-die-Schulter-Zielkamera: Held steht sauber links-unten, Mitte des Bildschirms (= Fadenkreuz) zeigt exakt nach (camYaw, aimPitch)!
+      const cosP = Math.cos(this.aimPitch);
+      const fwdX = -Math.sin(this.camYaw) * cosP;
+      const fwdY = Math.sin(this.aimPitch);
+      const fwdZ = -Math.cos(this.camYaw) * cosP;
+      const rightX = Math.cos(this.camYaw);
+      const rightZ = -Math.sin(this.camYaw);
+      const shoulderX = cp.x + rightX * 0.72;
+      const shoulderY = cp.y + 1.56;
+      const shoulderZ = cp.z + rightZ * 0.72;
+      const gx = shoulderX - fwdX * this.camDistNow;
+      const gz = shoulderZ - fwdZ * this.camDistNow;
+      const gy = Math.max(heightAt(gx, gz) + 0.55, shoulderY - fwdY * this.camDistNow);
+      goal = new THREE.Vector3(gx, gy, gz);
+      lookGoal = new THREE.Vector3(shoulderX + fwdX * 32, shoulderY + fwdY * 32, shoulderZ + fwdZ * 32);
+
+      // Wenn der Held steht oder langsam zielt, richtet er sich in Blickrichtung des Fadenkreuzes aus!
+      if (spd < 1.2) {
+        const wantHeroYaw = Math.atan2(-Math.sin(this.camYaw), -Math.cos(this.camYaw));
+        let dy = wantHeroYaw - this.hero.rotation.y;
+        dy = Math.atan2(Math.sin(dy), Math.cos(dy));
+        this.hero.rotation.y += dy * Math.min(1, dt * 10);
+      }
+    } else {
+      const focusY = cp.y + (this.climbing ? 1.85 : this.gliding ? 1.55 : 1.25);
+      const camElevEff = this.climbing ? Math.max(0.28, this.camElev - 0.14) : this.camElev;
+      goal = new THREE.Vector3(
         cp.x + Math.sin(this.camYaw) * Math.cos(camElevEff) * this.camDistNow,
         Math.max(heightAt(cp.x + Math.sin(this.camYaw) * 3, cp.z + Math.cos(this.camYaw) * 3) + 0.9, focusY + Math.sin(camElevEff) * this.camDistNow),
         cp.z + Math.cos(this.camYaw) * Math.cos(camElevEff) * this.camDistNow,
       );
+      lookGoal = new THREE.Vector3(cp.x, focusY, cp.z);
+    }
+
+    const camLerp = bowAim ? Math.min(1, dt * 14) : Math.min(1, dt * 6.5);
     if (this.snapCamera) {
       this.camera.position.copy(goal);
+      this.camLookNow.copy(lookGoal);
       this.snapCamera = false;
       if (!this.inside) this.skyColor.copy(this.tmp);
     } else {
-      this.camera.position.lerp(goal, Math.min(1, dt * 6.5));
+      this.camera.position.lerp(goal, camLerp);
+      this.camLookNow.lerp(lookGoal, bowAim ? Math.min(1, dt * 18) : Math.min(1, dt * 10));
     }
 
     // Gedämpfter Mikro-Camera-Shake bei Treffern, Baumfall & harten Landungen
@@ -3364,8 +3469,7 @@ export class World {
       if (this.shake < 0.002) this.shake = 0;
     }
 
-    if (this.inside) this.camera.lookAt(goal.x + shx, 0.6 + shy, 0.3);
-    else this.camera.lookAt(cp.x + shx, focusY + shy, cp.z);
+    this.camera.lookAt(this.camLookNow.x + shx, this.camLookNow.y + shy, this.camLookNow.z);
   }
 
   private updateContext(): void {
@@ -3379,11 +3483,12 @@ export class World {
     else if (this.profile.tool) action = this.profile.tool as ActionKind;
     const pickup = !!this.placing || !!this.builtNear();
     const canGlide = !this.inside && this.air && !this.climbing && !this.gliding && this.hero.position.y > this.gy + 0.9;
-    const aiming = !this.inside && this.profile.tool === 'bow' && !this.climbing && !this.gliding;
-    const key = `${action}|${pickup}|${canGlide}|${aiming}`;
+    const aiming = this.isBowAiming();
+    const aimLocked = aiming && this.computeBowAim().locked;
+    const key = `${action}|${pickup}|${canGlide}|${aiming}|${aimLocked}`;
     if (key !== this.lastCtx) {
       this.lastCtx = key;
-      this.onContext({ action, pickup, canGlide, aiming });
+      this.onContext({ action, pickup, canGlide, aiming, aimLocked });
     }
   }
 }

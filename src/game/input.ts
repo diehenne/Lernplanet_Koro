@@ -271,7 +271,16 @@ function createGamepadNav(emit: (c: Cmd) => void) {
       if (edge(9)) emit('map');
       edge(5); edge(7);
       let rx = gp.axes[2] ?? 0, ry = gp.axes[gp.mapping === 'standard' || gp.axes.length < 6 ? 3 : 5] ?? 0;
-      if (Math.hypot(rx, ry) < DEADZONE) { rx = 0; ry = 0; }
+      const rlen = Math.hypot(rx, ry);
+      const rDead = 0.16;
+      if (rlen < rDead) {
+        rx = 0; ry = 0;
+      } else {
+        // Sanftes Reskalieren ab Deadzone -> präzises Zielen mit dem rechten Stick!
+        const scaled = Math.min(1, (rlen - rDead) / (1 - rDead));
+        rx = (rx / rlen) * scaled;
+        ry = (ry / rlen) * scaled;
+      }
       return { x: ax, y: -ay, run: b(5) || b(7), lookX: rx, lookY: ry };
     },
   };

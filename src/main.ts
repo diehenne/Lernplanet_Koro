@@ -409,8 +409,8 @@ function hud(): void {
   if (lastCtx) applyContext(lastCtx);
 }
 
-let lastCtx: { action: ActionKind; pickup: boolean; canGlide?: boolean; aiming?: boolean } | null = null;
-function applyContext(c: { action: ActionKind; pickup: boolean; canGlide?: boolean; aiming?: boolean }): void {
+let lastCtx: { action: ActionKind; pickup: boolean; canGlide?: boolean; aiming?: boolean; aimLocked?: boolean } | null = null;
+function applyContext(c: { action: ActionKind; pickup: boolean; canGlide?: boolean; aiming?: boolean; aimLocked?: boolean }): void {
   lastCtx = c;
   const act = document.getElementById('a-act');
   const pick = document.getElementById('a-pick');
@@ -428,7 +428,10 @@ function applyContext(c: { action: ActionKind; pickup: boolean; canGlide?: boole
   if (jump) {
     jump.innerHTML = `${c.canGlide ? '🍃' : '⤒'}<span class="g x">✕</span>`;
   }
-  if (ret) ret.classList.toggle('hidden', !c.aiming);
+  if (ret) {
+    ret.classList.toggle('hidden', !c.aiming);
+    ret.classList.toggle('locked', !!c.aimLocked);
+  }
   if (gh) gh.classList.toggle('hidden', !c.canGlide);
 }
 
