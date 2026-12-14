@@ -16,6 +16,12 @@ export function isMobileOrTablet(): boolean {
   return coarse || touch;
 }
 
+/** Erkennt Android-Tablets & Smartphones (häufig schwächere Mali/Adreno-GPUs). */
+export function isAndroid(): boolean {
+  if (typeof navigator === 'undefined') return false;
+  return /Android/i.test(navigator.userAgent);
+}
+
 // Natürliche BotW-Farbkorrektur: sonnige Lichter, klare kühle Tiefen, dezente Vignette.
 const GradeShader = {
   uniforms: { tDiffuse: { value: null as THREE.Texture | null } },
@@ -38,6 +44,7 @@ export class PostFX {
   private ao: GTAOPass;
   private bloom: UnrealBloomPass;
   readonly mobile: boolean;
+  readonly android: boolean;
   quality: Quality;
   onQualityChange: (q: Quality, mobile: boolean) => void = () => {};
   private slow = 0;
@@ -49,10 +56,12 @@ export class PostFX {
     private camera: THREE.PerspectiveCamera,
   ) {
     this.mobile = isMobileOrTablet();
-    const saved = localStorage.getItem('koro.quality2') as Quality | null;
-    this.quality = saved === 'low' || saved === 'med' || saved === 'high' ? saved : 'med';
-    // Auf Retina-Tablets DPR auf 1.5 begrenzen -> über 40% weniger Pixel bei knackscharfem Bild!
-    this.ratio = Math.min(devicePixelRatio, this.mobile ? 1.5 : 2);
+    this.android = isAndroid();
+    const saved = localStorage.getItem('koro.quality3') as Quality | null;
+    // Android-Tablets starten direkt im flüssigen 🔋-Modus (alle 3D-Modelle bleiben voll schön, ohne teure Partikel/Bloom-Last!)
+    const def: Quality = this.android ? 'low' : 'med';
+    this.quality = saved === 'low' || saved === 'med' || saved === 'high' ? saved : def;
+    this.ratio = Math.min(devicePixelRatio, this.android ? 1.0 : this.mobile ? 1.25 : 2);
 
     const target = new THREE.WebGLRenderTarget(1, 1, {
       type: this.mobile ? THREE.UnsignedByteType : THREE.HalfFloatType,
@@ -74,7 +83,7 @@ export class PostFX {
 
   setQuality(q: Quality): void {
     this.quality = q;
-    localStorage.setItem('koro.quality2', q);
+    localStorage.setItem('koro.quality3', q);
     this.apply();
   }
 
@@ -82,28 +91,35 @@ export class PostFX {
     this.ao.enabled = this.quality === 'high' && !this.mobile;
     this.bloom.enabled = this.quality !== 'low';
     this.renderer.shadowMap.enabled = true;
-    this.renderer.setPixelRatio(this.quality === 'low' ? 1 : this.ratio);
+    const pr = this.quality === 'low'
+      ? Math.min(devicePixelRatio, this.android ? 0.9 : 1.0)
+      : this.ratio;
+    this.renderer.setPixelRatio(pr);
     this.resize(innerWidth, innerHeight);
     this.onQualityChange(this.quality, this.mobile);
   }
 
   resize(w: number, h: number): void {
     const pr = this.renderer.getPixelRatio();
-    this.composer.setPixelRatio(pr);
-    this.composer.setSize(w, h);
+    if (this.quality !== 'low') {
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(w, h);
+    }
   }
 
-  // Schlechte Bildrate -> Qualität/Auflösung automatisch sanft absenken.
+  // Schlechte Bildrate -> Qualität/Auflösung zügig & sanft absenken.
   render(dt: number): void {
-    if (dt > 0.036) this.slow++;
-    else if (dt < 0.022) this.slow = Math.max(0, this.slow - 1);
-    if (this.slow > 90) {
+    if (dt > 0.04) this.slow++;
+    else if (dt < 0.025) this.slow = Math.max(0, this.slow - 1);
+    if (this.slow > 45) {
       this.slow = 0;
       if (this.quality === 'high') this.setQuality('med');
-      else if (this.ratio > 1.15) { this.ratio = Math.max(1, this.ratio - 0.35); this.apply(); }
       else if (this.quality === 'med') this.setQuality('low');
+      else if (this.renderer.getPixelRatio() > 0.8) {
+        this.renderer.setPixelRatio(0.75);
+      }
     }
-    // Auf 'low' direkt ohne teuren EffectComposer-Umweg rendern -> massiver FPS- & Akku-Gewinn auf Tablets!
+    // Auf 'low' (🔋) direkt ohne teuren EffectComposer/Bloom rendern -> massiver FPS- & Akku-Gewinn auf Tablets!
     if (this.quality === 'low') {
       this.renderer.render(this.scene, this.camera);
     } else {

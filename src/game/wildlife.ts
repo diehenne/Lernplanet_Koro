@@ -39,10 +39,17 @@ export class WildlifeAndHorizon {
   };
 
   private uTime = { value: 0 };
+  private wildflowers: THREE.InstancedMesh;
+  private wfTotal = 0;
+  private ferns: THREE.InstancedMesh;
+  private fernTotal = 0;
   private birds: THREE.InstancedMesh;
   private birdData: Array<{ cx: number; cz: number; r: number; y: number; spd: number; ph: number; sc: number }> = [];
+  private activeBirds = 0;
   private butterflies: THREE.InstancedMesh;
   private bfData: Array<{ ox: number; oz: number; r: number; y: number; spd: number; ph: number }> = [];
+  private activeButterflies = 0;
+  private tick = 0;
 
   private tmpM = new THREE.Matrix4();
   private tmpQ = new THREE.Quaternion();
@@ -54,14 +61,35 @@ export class WildlifeAndHorizon {
     this.horizonMesh = this.buildHorizonMountains();
     this.group.add(this.horizonMesh);
 
-    this.group.add(this.buildWildflowers(mobile ? 420 : 850));
-    this.group.add(this.buildFerns(mobile ? 220 : 450));
+    this.wildflowers = this.buildWildflowers(mobile ? 320 : 850);
+    this.wfTotal = this.wildflowers.count;
+    this.group.add(this.wildflowers);
 
-    this.birds = this.buildBirds(mobile ? 10 : 16);
+    this.ferns = this.buildFerns(mobile ? 180 : 450);
+    this.fernTotal = this.ferns.count;
+    this.group.add(this.ferns);
+
+    this.birds = this.buildBirds(mobile ? 8 : 16);
+    this.activeBirds = this.birdData.length;
     this.group.add(this.birds);
 
-    this.butterflies = this.buildButterflies(mobile ? 12 : 20);
+    this.butterflies = this.buildButterflies(mobile ? 10 : 20);
+    this.activeButterflies = this.bfData.length;
     this.group.add(this.butterflies);
+  }
+
+  /** Reduziert herumfliegende Schmetterlinge/Vögel sowie Wiesenblumen/Farne im 🔋-Modus spürbar. */
+  setProfile(quality: 'low' | 'med' | 'high', mobile: boolean): void {
+    const low = quality === 'low';
+    this.wildflowers.count = Math.min(this.wfTotal, low ? (mobile ? 110 : 180) : mobile ? 220 : this.wfTotal);
+    this.ferns.count = Math.min(this.fernTotal, low ? (mobile ? 55 : 100) : mobile ? 120 : this.fernTotal);
+    this.ferns.receiveShadow = !mobile && !low;
+    this.activeBirds = Math.min(this.birdData.length, low ? 3 : mobile ? 6 : this.birdData.length);
+    this.birds.count = this.activeBirds;
+    this.birds.visible = this.activeBirds > 0;
+    this.activeButterflies = low ? 0 : Math.min(this.bfData.length, mobile ? 5 : this.bfData.length);
+    this.butterflies.count = this.activeButterflies;
+    if (this.activeButterflies === 0) this.butterflies.visible = false;
   }
 
   /** Majestätisches 360°-Bergpanorama am fernen Horizont mit atmosphärischer Luftperspektive & Alpenglühen. */
@@ -181,7 +209,7 @@ export class WildlifeAndHorizon {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.computeVertexNormals();
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.78, side: THREE.DoubleSide });
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     mat.customProgramCacheKey = () => 'wildflower_sway';
     mat.onBeforeCompile = (sh) => {
       sh.uniforms.uTime = this.uTime;
@@ -249,7 +277,7 @@ export class WildlifeAndHorizon {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
     geo.computeVertexNormals();
 
-    const mat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, side: THREE.DoubleSide });
+    const mat = new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide });
     mat.customProgramCacheKey = () => 'fern_sway';
     mat.onBeforeCompile = (sh) => {
       sh.uniforms.uTime = this.uTime;
@@ -390,26 +418,29 @@ export class WildlifeAndHorizon {
     this.horizonU.uSunColor.value.copy(sunColor);
     this.horizonU.uSunDir.value.copy(sunDir);
 
-    // Kreisende Vögel aktualisieren
-    for (let i = 0; i < this.birdData.length; i++) {
-      const b = this.birdData[i];
-      const ang = b.ph + t * b.spd;
-      const x = b.cx + Math.cos(ang) * b.r;
-      const z = b.cz + Math.sin(ang) * b.r;
-      const y = b.y + Math.sin(t * 0.7 + b.ph) * 1.4;
-      const yaw = b.spd > 0 ? -ang : -ang + Math.PI;
-      this.tmpP.set(x, y, z);
-      this.tmpS.setScalar(b.sc);
-      this.tmpQ.setFromEuler(this.tmpE.set(0, yaw, b.spd > 0 ? 0.18 : -0.18));
-      this.tmpM.compose(this.tmpP, this.tmpQ, this.tmpS);
-      this.birds.setMatrixAt(i, this.tmpM);
+    // Kreisende Vögel aktualisieren (im sparsamen Takt)
+    this.tick++;
+    if (this.activeBirds > 0 && this.tick % 2 === 0) {
+      for (let i = 0; i < this.activeBirds; i++) {
+        const b = this.birdData[i];
+        const ang = b.ph + t * b.spd;
+        const x = b.cx + Math.cos(ang) * b.r;
+        const z = b.cz + Math.sin(ang) * b.r;
+        const y = b.y + Math.sin(t * 0.7 + b.ph) * 1.4;
+        const yaw = b.spd > 0 ? -ang : -ang + Math.PI;
+        this.tmpP.set(x, y, z);
+        this.tmpS.setScalar(b.sc);
+        this.tmpQ.setFromEuler(this.tmpE.set(0, yaw, b.spd > 0 ? 0.18 : -0.18));
+        this.tmpM.compose(this.tmpP, this.tmpQ, this.tmpS);
+        this.birds.setMatrixAt(i, this.tmpM);
+      }
+      this.birds.instanceMatrix.needsUpdate = true;
     }
-    this.birds.instanceMatrix.needsUpdate = true;
 
-    // Schmetterlinge (am hellen Tag / in der Goldenen Stunde aktiv)
-    this.butterflies.visible = daylight > 0.35;
+    // Schmetterlinge (am hellen Tag / in der Goldenen Stunde aktiv; im 🔋-Modus deaktiviert)
+    this.butterflies.visible = this.activeButterflies > 0 && daylight > 0.35;
     if (this.butterflies.visible) {
-      for (let i = 0; i < this.bfData.length; i++) {
+      for (let i = 0; i < this.activeButterflies; i++) {
         const bf = this.bfData[i];
         const a = bf.ph + t * bf.spd;
         const bx = heroPos.x + ((bf.ox - heroPos.x + 16) % 32 + 32) % 32 - 16 + Math.cos(a) * bf.r;

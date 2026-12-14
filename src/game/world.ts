@@ -20,7 +20,7 @@ import {
   createRuinArch, createWoodBridge, createLookoutTower, createTreeStump, createWoodLog,
   createFountain, createPortalGate,
 } from './nature';
-import { PostFX, isMobileOrTablet } from './post';
+import { PostFX, isAndroid, isMobileOrTablet } from './post';
 import { Grass } from './grass';
 import { buildInterior, type Interior, type Obstacle } from './interior';
 import { HeroAnimator, type SurfaceKind } from './heroAnim';
@@ -268,7 +268,8 @@ export class World {
   private arrows: FlyingArrow[] = [];
   private targets: TargetBalloon[] = [];
   private fountainJets: THREE.Mesh[] = [];
-  private nightLights: THREE.PointLight[] = [];
+  private nightLightSpots: Array<{ x: number; y: number; z: number; color: number; dist: number; decay: number }> = [];
+  private nightLightPool: THREE.PointLight[] = [];
   private nightAmount = 0;
   private dayOffset = 0;
   private prevSpeed = 0;
@@ -339,9 +340,19 @@ export class World {
   private fogNear = 44;
   private fogFar = 112;
   private motes!: THREE.Points;
+  private motesEnabled = true;
   private skyDome!: THREE.Mesh;
-  private clouds!: THREE.Group;
+  private clouds!: THREE.InstancedMesh;
+  private cloudMat!: THREE.MeshBasicMaterial;
+  private cloudPuffs: Array<{ ox: number; oz: number; y: number; speed: number; dx: number; dy: number; dz: number; sx: number; sy: number; sz: number; cloudIdx: number }> = [];
+  private cloudCountLow = 0;
+  private cloudActivePuffs = 0;
+  private cloudM = new THREE.Matrix4();
+  private cloudQ = new THREE.Quaternion();
+  private cloudP = new THREE.Vector3();
+  private cloudS = new THREE.Vector3();
   private shafts!: THREE.Group;
+  private shadowThrottle = false;
   private skyU = {
     time: { value: 0 },
     horizon: { value: new THREE.Color() },
@@ -353,10 +364,16 @@ export class World {
   private moteBase = new Float32Array(150 * 3);
 
   constructor(canvas: HTMLCanvasElement, private input: InputState) {
-    this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    const mobile = isMobileOrTablet();
+    const android = isAndroid();
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: !mobile,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, android ? 1.0 : mobile ? 1.25 : 2));
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = android ? THREE.BasicShadowMap : mobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     // Echter physikalischer Sonnen-Himmel als Umgebungslicht (PMREM) statt grauer Studio-Box!
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
@@ -384,11 +401,10 @@ export class World {
     this.scene.fog = new THREE.Fog(0x9cd0f2, 44, 112);
     this.scene.background = this.skyColor;
 
-    const mobile = isMobileOrTablet();
     this.sun = new THREE.DirectionalLight(0xfff0d0, 2.55);
     this.sun.castShadow = true;
-    const shadowSize = mobile ? 1024 : 2048;
-    const shadowSpan = mobile ? 22 : 30;
+    const shadowSize = android ? 512 : mobile ? 768 : 2048;
+    const shadowSpan = mobile ? 18 : 30;
     this.sun.shadow.mapSize.set(shadowSize, shadowSize);
     this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.04;
@@ -399,14 +415,22 @@ export class World {
     this.interiorGroup.visible = false;
 
     this.buildWorld();
+    // Kompakter Nachtlicht-Pool (max. 2 Punktlichter auf Mobile, 3 auf Desktop → vermeidet teure 10er-Lichtschleifen im Shader!)
+    const poolSize = mobile ? 2 : 3;
+    for (let i = 0; i < poolSize; i++) {
+      const pl = new THREE.PointLight(0xffbb66, 0, 16, 1.5);
+      pl.visible = false;
+      this.worldGroup.add(pl);
+      this.nightLightPool.push(pl);
+    }
 
     this.hero.position.set(HUB_SPAWN.x, 0, HUB_SPAWN.z);
     this.companion.position.set(HUB_SPAWN.x + 1.5, 0, HUB_SPAWN.z - 1);
     this.scene.add(this.hero, this.companion, this.anim.fxGroup);
 
     this.buildMotes();
-    this.buildSky();
-    this.buildClouds();
+    this.buildSky(mobile);
+    this.buildClouds(mobile);
     this.buildShafts();
     this.water = new WaterSystem();
     this.scene.add(this.water.group);
@@ -435,10 +459,22 @@ export class World {
     this.scene.add(this.grass.mesh);
     this.post = new PostFX(this.renderer, this.scene, this.camera);
     const applyPerfProfile = (q: 'low' | 'med' | 'high', isMob: boolean) => {
+      const low = q === 'low';
       this.grass.setProfile(q, isMob);
-      this.cullDist = isMob || q === 'low' ? 60 : CULL;
-      this.fogNear = isMob || q === 'low' ? 32 : 44;
-      this.fogFar = isMob || q === 'low' ? 78 : 112;
+      this.weather.setProfile(q, isMob);
+      this.wildlife.setProfile(q, isMob);
+      this.animals.setProfile(q, isMob);
+      this.motesEnabled = !low && !isMob;
+      if (!this.motesEnabled) this.motes.visible = false;
+      this.cloudActivePuffs = low ? this.cloudCountLow : this.cloudPuffs.length;
+      this.clouds.count = this.cloudActivePuffs;
+      // Im 🔋-Modus Shadow-Map nur jeden 2. Frame neu rendern -> halbiert Schattenkosten bei gleicher Optik!
+      this.shadowThrottle = low;
+      this.renderer.shadowMap.autoUpdate = !low;
+      if (low) this.renderer.shadowMap.needsUpdate = true;
+      this.cullDist = isMob && low ? 42 : (isMob || low ? 56 : CULL);
+      this.fogNear = isMob && low ? 26 : (isMob || low ? 32 : 44);
+      this.fogFar = isMob && low ? 62 : (isMob || low ? 78 : 112);
     };
     this.post.onQualityChange = applyPerfProfile;
     applyPerfProfile(this.post.quality, this.post.mobile);
@@ -471,7 +507,8 @@ export class World {
     this.scene.add(this.motes);
   }
 
-  private buildSky(): void {
+  private buildSky(mobile: boolean): void {
+    const fbmOctaves = mobile ? 2 : 5;
     const mat = new THREE.ShaderMaterial({
       uniforms: this.skyU,
       side: THREE.BackSide,
@@ -482,7 +519,7 @@ export class World {
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
-        float fbm(vec2 p){ float a = 0.5, v = 0.0; for(int i=0;i<5;i++){ v += a*noise(p); p *= 2.04; a *= 0.5; } return v; }
+        float fbm(vec2 p){ float a = 0.5, v = 0.0; for(int i=0;i<${fbmOctaves};i++){ v += a*noise(p); p *= 2.04; a *= 0.5; } return v; }
         void main(){
           vec3 d = normalize(vP);
           float h = clamp(d.y, 0.0, 1.0);
@@ -527,11 +564,10 @@ export class World {
     this.scene.add(this.skyDome);
   }
 
-  /** Voluminöse, weich schattierte 3D-Kumuluswolken (Studio-Ghibli-/BotW-Himmel). */
-  private buildClouds(): void {
-    this.clouds = new THREE.Group();
+  /** Voluminöse, weich schattierte 3D-Kumuluswolken in nur 1 Draw-Call (InstancedMesh!). */
+  private buildClouds(mobile: boolean): void {
     const rng = seeded(888);
-    const puffGeo = new THREE.IcosahedronGeometry(1, 2);
+    const puffGeo = new THREE.IcosahedronGeometry(1, mobile ? 1 : 2);
     const pos = puffGeo.attributes.position;
     const cols = new Float32Array(pos.count * 3);
     for (let i = 0; i < pos.count; i++) {
@@ -542,30 +578,46 @@ export class World {
       cols[i * 3 + 2] = 0.96 + 0.04 * t;
     }
     puffGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
-    const mat = new THREE.MeshBasicMaterial({
+    this.cloudMat = new THREE.MeshBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.92,
+      opacity: 0.90,
       fog: false,
       depthWrite: false,
     });
 
-    for (let i = 0; i < 16; i++) {
-      const grp = new THREE.Group();
-      const ang = (i / 16) * Math.PI * 2 + rng() * 0.4;
-      const dist = 48 + rng() * 58;
+    const totalClouds = mobile ? 10 : 16;
+    const lowClouds = 5;
+    for (let i = 0; i < totalClouds; i++) {
+      const ang = (i / totalClouds) * Math.PI * 2 + rng() * 0.4;
+      const dist = 52 + rng() * 56;
       const y = 26 + rng() * 14;
-      const puffs = 4 + Math.floor(rng() * 4);
+      const ox = Math.cos(ang) * dist;
+      const oz = Math.sin(ang) * dist;
+      const speed = 0.45 + rng() * 0.55;
+      const puffs = mobile ? (3 + Math.floor(rng() * 2)) : (4 + Math.floor(rng() * 4));
       for (let p = 0; p < puffs; p++) {
-        const m = new THREE.Mesh(puffGeo, mat);
         const r = (2.8 + rng() * 3.4) * (1 - Math.abs(p - puffs * 0.5) / puffs * 0.35);
-        m.scale.set(r * 1.45, r * 0.72, r * 1.15);
-        m.position.set((p - puffs * 0.5) * 3.2 + (rng() - 0.5) * 2.0, (rng() - 0.4) * 1.4, (rng() - 0.5) * 2.6);
-        grp.add(m);
+        this.cloudPuffs.push({
+          ox,
+          oz,
+          y,
+          speed,
+          dx: (p - puffs * 0.5) * 3.2 + (rng() - 0.5) * 2.0,
+          dy: (rng() - 0.4) * 1.4,
+          dz: (rng() - 0.5) * 2.6,
+          sx: r * 1.45,
+          sy: r * 0.72,
+          sz: r * 1.15,
+          cloudIdx: i,
+        });
       }
-      grp.userData = { ox: Math.cos(ang) * dist, oz: Math.sin(ang) * dist, y, speed: 0.45 + rng() * 0.55 };
-      this.clouds.add(grp);
+      if (i + 1 === lowClouds) this.cloudCountLow = this.cloudPuffs.length;
     }
+    if (this.cloudCountLow === 0) this.cloudCountLow = this.cloudPuffs.length;
+    this.cloudActivePuffs = this.cloudPuffs.length;
+    this.clouds = new THREE.InstancedMesh(puffGeo, this.cloudMat, this.cloudPuffs.length);
+    this.clouds.frustumCulled = false;
     this.scene.add(this.clouds);
   }
 
@@ -590,7 +642,7 @@ export class World {
   }
 
   private updateShafts(): void {
-    const on = !this.inside && this.biome === 'add' && this.post.quality !== 'low' && this.nightAmount < 0.7;
+    const on = !this.inside && this.biome === 'add' && !this.post.mobile && this.post.quality !== 'low' && this.nightAmount < 0.7;
     this.shafts.visible = on;
     if (!on) return;
     const hp = this.hero.position;
@@ -612,25 +664,32 @@ export class World {
       this.skyU.zenith.value.lerp(this.tmp.setHex(0x0b1530), this.nightAmount * 0.85);
     }
     if (this.clouds) {
-      this.clouds.visible = !this.inside;
-      const cx = this.camera.position.x, cz = this.camera.position.z;
-      const firstCloud = this.clouds.children[0]?.children[0] as THREE.Mesh | undefined;
-      if (firstCloud && firstCloud.material instanceof THREE.MeshBasicMaterial) {
-        firstCloud.material.color.setHex(0xffffff).lerp(this.tmp.setHex(0x5a7099), this.nightAmount * 0.78);
-      }
-      for (const c of this.clouds.children) {
-        const u = c.userData as { ox: number; oz: number; y: number; speed: number };
-        const drift = ((u.ox + this.t * u.speed + 110) % 220) - 110;
-        c.position.set(cx + drift, u.y, cz + u.oz);
+      this.clouds.visible = !this.inside && this.cloudActivePuffs > 0;
+      if (this.clouds.visible && (this.frameNo % 2 === 0 || this.snapCamera)) {
+        const cx = this.camera.position.x, cz = this.camera.position.z;
+        this.cloudMat.color.setHex(0xffffff).lerp(this.tmp.setHex(0x5a7099), this.nightAmount * 0.78);
+        for (let i = 0; i < this.cloudActivePuffs; i++) {
+          const u = this.cloudPuffs[i];
+          const drift = ((u.ox + this.t * u.speed + 110) % 220) - 110;
+          this.cloudP.set(cx + drift + u.dx, u.y + u.dy, cz + u.oz + u.dz);
+          this.cloudS.set(u.sx, u.sy, u.sz);
+          this.cloudM.compose(this.cloudP, this.cloudQ, this.cloudS);
+          this.clouds.setMatrixAt(i, this.cloudM);
+        }
+        this.clouds.instanceMatrix.needsUpdate = true;
       }
     }
   }
 
   private updateMotes(): void {
+    if (!this.motesEnabled || this.inside) {
+      this.motes.visible = false;
+      return;
+    }
     const pos = this.motes.geometry.attributes.position as THREE.BufferAttribute;
     const hp = this.hero.position;
     const t = this.t;
-    this.motes.visible = !this.inside;
+    this.motes.visible = true;
     for (let i = 0; i < pos.count; i++) {
       const b = this.moteBase;
       const x = ((b[i * 3] + t * 0.15 - hp.x + 15) % 30 + 30) % 30 - 15;
@@ -760,12 +819,9 @@ export class World {
       const a = (i / N) * Math.PI * 2 + 0.2;
       const [x, z] = pt(i);
       this.addDecor(createLantern(), x, z, 1, 0.32, 99, 'solid', Math.PI - a);
-      // Warmes Nacht-Laternenlicht an jedem 2. Marktplatz-Pfosten (leuchtet nur abends/nachts)
+      // Warmes Nacht-Laternenlicht an jedem 2. Marktplatz-Pfosten (über leichten Licht-Pool)
       if (i % 2 === 0) {
-        const pl = new THREE.PointLight(0xffbb66, 0, 14, 1.5);
-        pl.position.set(x, heightAt(x, z) + 2.2, z);
-        this.worldGroup.add(pl);
-        this.nightLights.push(pl);
+        this.nightLightSpots.push({ x, y: heightAt(x, z) + 2.2, z, color: 0xffbb66, dist: 14, decay: 1.5 });
       }
       const [x2, z2] = pt(i + 1);
       if (i % 2 === 0) {
@@ -1066,11 +1122,8 @@ export class World {
     this.addHouse({ ...v.house });
     this.chests.push(v.chest);
     this.addChestModel(v.chest);
-    // Warmes Nacht-Dorflicht am Dorfhändler
-    const vLight = new THREE.PointLight(0xffc272, 0, 18, 1.4);
-    vLight.position.set(shop.x, heightAt(shop.x, shop.z) + 3.2, shop.z);
-    this.worldGroup.add(vLight);
-    this.nightLights.push(vLight);
+    // Warmes Nacht-Dorflicht am Dorfhändler (über leichten Licht-Pool)
+    this.nightLightSpots.push({ x: shop.x, y: heightAt(shop.x, shop.z) + 3.2, z: shop.z, color: 0xffc272, dist: 18, decay: 1.4 });
 
     const keepOut: { x: number; z: number; d: number }[] = [
       { x: c.x, z: c.z, d: 14 },
@@ -3205,11 +3258,30 @@ export class World {
     this.sun.position.set(p.x + lightDir.x * 26, Math.max(9, lightDir.y * 28), p.z + lightDir.z * 26);
     this.sun.target.position.set(p.x, this.gy, p.z);
 
-    // Warme Dorflaternen & Marktplatz-Lichter gehen abends automatisch an!
-    for (const nl of this.nightLights) {
-      const near = !this.inside && night > 0.15 && Math.hypot(nl.position.x - p.x, nl.position.z - p.z) < 34;
-      nl.visible = near;
-      if (near) nl.intensity = night * (2.6 + Math.sin(this.t * 4.2 + nl.position.x) * 0.25);
+    // Im 🔋-Modus Shadow-Map sparsam jeden 2. Frame neu berechnen (halbiert Schatten-GPU-Zeit!)
+    if (this.shadowThrottle && this.frameNo % 2 === 0) {
+      this.renderer.shadowMap.needsUpdate = true;
+    }
+
+    // Warme Dorflaternen & Marktplatz-Lichter gehen abends über den leichten 2-3-Licht-Pool automatisch an!
+    if (this.inside || night <= 0.15) {
+      for (const pl of this.nightLightPool) pl.visible = false;
+    } else if (this.frameNo % 6 === 0) {
+      const nearSpots = this.nightLightSpots
+        .map((s) => ({ s, d: Math.hypot(s.x - p.x, s.z - p.z) }))
+        .filter((e) => e.d < 34)
+        .sort((a, b) => a.d - b.d);
+      for (let i = 0; i < this.nightLightPool.length; i++) {
+        const pl = this.nightLightPool[i];
+        const hit = nearSpots[i];
+        if (!hit) { pl.visible = false; continue; }
+        pl.visible = true;
+        pl.color.setHex(hit.s.color);
+        pl.distance = hit.s.dist;
+        pl.decay = hit.s.decay;
+        pl.position.set(hit.s.x, hit.s.y, hit.s.z);
+        pl.intensity = night * (2.6 + Math.sin(this.t * 4.2 + hit.s.x) * 0.25);
+      }
     }
 
     if (this.inside) {

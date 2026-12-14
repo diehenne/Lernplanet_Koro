@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { applyBotwToon } from './botwShader';
+import { isMobileOrTablet } from './post';
 import {
   barkNormal, barkTexture,
   fabricNormal, fabricTexture,
@@ -160,9 +161,25 @@ function attachSemanticPbr(mat: THREE.MeshStandardMaterial, name: string): void 
   }
 }
 
+const SMALL_NO_SHADOW_MOBILE = new Set<ModelKey>([
+  'mushroom_botw',
+  'bridge_sign',
+  'signpost_botw',
+  'lantern_botw',
+  'campfire_botw',
+  'stump_botw',
+  'log_botw',
+  'meadow_bird',
+  'chicken_botw',
+  'glider_leaf',
+  'bow_botw',
+]);
+
 /** Veredelt ein geladenes GLB mit BotW-PBR-Shading, semantischen Normal-Maps & Schatten. */
 function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
   const isHero = key.startsWith('hero_');
+  const mobile = isMobileOrTablet();
+  const skipMobileShadow = mobile && SMALL_NO_SHADOW_MOBILE.has(key);
   root.traverse((obj) => {
     const m = obj as THREE.Mesh;
     if (!m.isMesh) return;
@@ -189,8 +206,9 @@ function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
         orig.roughness = 0.88;
         orig.metalness = 0;
         applyBotwToon(orig, { foliage: true, stylize: 0.34, rim: 0.22 });
-        m.castShadow = true;
-        m.receiveShadow = true;
+        // Alpha-Test-Blätter im Shadow-Pass sind auf Mobile-GPUs extrem teuer (kein Early-Z) → nur auf Desktop Schatten werfen!
+        m.castShadow = !mobile;
+        m.receiveShadow = !mobile;
       } else if (isSlimeGel) {
         orig.roughness = 0.10;
         orig.metalness = 0.05;
@@ -210,7 +228,7 @@ function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
         attachSemanticPbr(orig, name);
         orig.roughness = Math.max(0.28, orig.roughness);
         applyBotwToon(orig, { stylize: isHero ? 0.26 : 0.28, rim: isHero ? 0.18 : 0.14 });
-        m.castShadow = true;
+        m.castShadow = !skipMobileShadow;
         m.receiveShadow = true;
       }
 

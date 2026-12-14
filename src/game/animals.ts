@@ -71,6 +71,10 @@ export class VillageAnimals {
   private sheep: SheepAgent[] = [];
   private chickens: ChickenAgent[] = [];
   private birds: MeadowBird[] = [];
+  private maxBirds = 12;
+  private sheepCull = 52;
+  private chickenCull = 44;
+  private birdCull = 58;
 
   constructor(private canStand: (x: number, z: number, r: number) => boolean) {
     const rng = seeded(614);
@@ -246,6 +250,18 @@ export class VillageAnimals {
     if (!attach()) onModelsReady(() => attach());
   }
 
+  /** Passt Sichtweite & Anzahl aufflatternder Singvögel an Qualitätsstufe an (Schafe & Hühner bleiben alle da!). */
+  setProfile(quality: 'low' | 'med' | 'high', mobile: boolean): void {
+    const low = quality === 'low';
+    this.sheepCull = low ? 34 : mobile ? 42 : 52;
+    this.chickenCull = low ? 28 : mobile ? 36 : 44;
+    this.birdCull = low ? 34 : mobile ? 44 : 58;
+    this.maxBirds = low ? 4 : mobile ? 7 : this.birds.length;
+    for (let i = this.maxBirds; i < this.birds.length; i++) {
+      this.birds[i].group.visible = false;
+    }
+  }
+
   update(dt: number, t: number, heroPos: THREE.Vector3, visible: boolean): void {
     this.group.visible = visible;
     if (!visible) return;
@@ -253,7 +269,7 @@ export class VillageAnimals {
     // 1. Dorf-Schafe
     for (const s of this.sheep) {
       const distHero = Math.hypot(s.x - heroPos.x, s.z - heroPos.z);
-      s.group.visible = distHero < 52;
+      s.group.visible = distHero < this.sheepCull;
       if (!s.group.visible) continue;
       s.soundCd = Math.max(0, s.soundCd - dt);
       s.timer -= dt;
@@ -332,7 +348,7 @@ export class VillageAnimals {
     // 2. Dorf-Hühner
     for (const c of this.chickens) {
       const distHero = Math.hypot(c.x - heroPos.x, c.z - heroPos.z);
-      c.group.visible = distHero < 44;
+      c.group.visible = distHero < this.chickenCull;
       if (!c.group.visible) continue;
       c.soundCd = Math.max(0, c.soundCd - dt);
       c.timer -= dt;
@@ -409,9 +425,10 @@ export class VillageAnimals {
     }
 
     // 3. Wiesen-Singvögel (sitzen im Gras → flattern bei Annäherung bogenförmig auf!)
-    for (const b of this.birds) {
+    for (let i = 0; i < this.maxBirds && i < this.birds.length; i++) {
+      const b = this.birds[i];
       const distHero = Math.hypot(b.x - heroPos.x, b.z - heroPos.z);
-      b.group.visible = distHero < 58;
+      b.group.visible = distHero < this.birdCull;
       if (!b.group.visible) continue;
 
       if (b.state === 'sit') {

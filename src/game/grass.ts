@@ -85,13 +85,12 @@ export class Grass {
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(n, 3));
     geo.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
 
-    const mat = new THREE.MeshStandardMaterial({
+    // MeshLambertMaterial statt schwerem PBR-Standard: sieht auf Grashalmen identisch aus, spart aber massiv GPU auf Android-Tablets!
+    const mat = new THREE.MeshLambertMaterial({
       vertexColors: true,
-      roughness: 0.86,
-      metalness: 0.0,
       side: THREE.DoubleSide,
     });
-    mat.customProgramCacheKey = () => 'botw_grass_v2';
+    mat.customProgramCacheKey = () => 'botw_grass_v3';
     mat.onBeforeCompile = (sh) => {
       sh.uniforms.uTime = this.uTime;
       sh.uniforms.uHeroPos = this.uHeroPos;
@@ -174,8 +173,8 @@ export class Grass {
 
   /** Passt Gras-Radius, Dichte & Schattenempfang dynamisch an Tablet/Desktop und Qualitätsstufe an. */
   setProfile(quality: 'low' | 'med' | 'high', mobile: boolean): void {
-    const nextR = mobile ? (quality === 'low' ? 13 : 18) : (quality === 'low' ? 18 : 28);
-    const nextC = mobile ? (quality === 'low' ? 0.68 : 0.56) : (quality === 'low' ? 0.56 : 0.44);
+    const nextR = mobile ? (quality === 'low' ? 11.5 : 16) : (quality === 'low' ? 16 : 28);
+    const nextC = mobile ? (quality === 'low' ? 0.78 : 0.62) : (quality === 'low' ? 0.60 : 0.44);
     this.mesh.receiveShadow = !mobile && quality !== 'low';
     if (nextR !== this.radius || nextC !== this.cell) {
       this.radius = nextR;
