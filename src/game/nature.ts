@@ -115,13 +115,55 @@ export function createTree(rng: () => number, snow = false): THREE.Group {
   return g;
 }
 
+let sharedFruitsGeo: THREE.BufferGeometry | null = null;
+let sharedFruitsMat: THREE.MeshLambertMaterial | null = null;
+
+/** Erzeugt alle 8 bunten Baumfrüchte in EINEM geteilten Mesh (1 Draw-Call statt 8 pro Obstbaum!). */
 function addFruitsToGhibliTree(root: THREE.Group): void {
-  for (let i = 0; i < 8; i++) {
-    const a = i * 2.35;
-    const rr = 0.85 + (i % 3) * 0.28;
-    const f = blob(0.13, i % 2 ? 0xe84d5e : 0xffcb47, i + 10, { lump: 0.04, detail: 1 });
-    root.add(put(f, Math.cos(a) * rr, 2.35 + (i % 4) * 0.24, Math.sin(a) * rr));
+  if (!sharedFruitsGeo || !sharedFruitsMat) {
+    const base = new THREE.IcosahedronGeometry(0.13, 0);
+    const nonIdx = base.index ? base.toNonIndexed() : base;
+    const bPos = nonIdx.attributes.position;
+    const bNorm = nonIdx.attributes.normal;
+    const count = 8;
+    const pos = new Float32Array(bPos.count * 3 * count);
+    const norm = new Float32Array(bNorm.count * 3 * count);
+    const col = new Float32Array(bPos.count * 3 * count);
+    const c = new THREE.Color();
+    let ptr = 0;
+    for (let i = 0; i < count; i++) {
+      const a = i * 2.35;
+      const rr = 0.85 + (i % 3) * 0.28;
+      const ox = Math.cos(a) * rr;
+      const oy = 2.35 + (i % 4) * 0.24;
+      const oz = Math.sin(a) * rr;
+      c.setHex(i % 2 ? 0xe84d5e : 0xffcb47);
+      for (let v = 0; v < bPos.count; v++) {
+        pos[ptr] = bPos.getX(v) + ox;
+        pos[ptr + 1] = bPos.getY(v) + oy;
+        pos[ptr + 2] = bPos.getZ(v) + oz;
+        norm[ptr] = bNorm.getX(v);
+        norm[ptr + 1] = bNorm.getY(v);
+        norm[ptr + 2] = bNorm.getZ(v);
+        col[ptr] = c.r;
+        col[ptr + 1] = c.g;
+        col[ptr + 2] = c.b;
+        ptr += 3;
+      }
+    }
+    base.dispose();
+    if (nonIdx !== base) nonIdx.dispose();
+    sharedFruitsGeo = new THREE.BufferGeometry();
+    sharedFruitsGeo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    sharedFruitsGeo.setAttribute('normal', new THREE.BufferAttribute(norm, 3));
+    sharedFruitsGeo.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    sharedFruitsMat = new THREE.MeshLambertMaterial({ vertexColors: true });
   }
+  const m = new THREE.Mesh(sharedFruitsGeo, sharedFruitsMat);
+  m.userData.sharedAsset = true;
+  m.castShadow = false;
+  m.receiveShadow = false;
+  root.add(m);
 }
 
 export function createFruitTree(): THREE.Group {

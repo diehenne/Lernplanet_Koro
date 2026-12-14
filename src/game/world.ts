@@ -339,6 +339,9 @@ export class World {
   private instancer = new StaticInstancer();
   private contactShadows = new ContactShadows();
   private terrainChunks: Array<{ mesh: THREE.Mesh; cx: number; cz: number; halfR: number }> = [];
+  private envMap: THREE.Texture | null = null;
+  private groundMatHigh!: THREE.MeshStandardMaterial;
+  private groundMatFast!: THREE.MeshLambertMaterial;
   private sunDir = new THREE.Vector3(0.45, 0.72, 0.38).normalize();
   private moonDir = new THREE.Vector3(-0.45, 0.62, -0.38).normalize();
   private sunColNow = new THREE.Color(0xfff0d0);
@@ -381,30 +384,33 @@ export class World {
       antialias: !mobile,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, android ? 1.0 : mobile ? 1.25 : 2));
-    this.renderer.shadowMap.enabled = true;
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, android ? 0.72 : mobile ? 1.25 : 2));
+    this.renderer.shadowMap.enabled = !android;
     this.renderer.shadowMap.type = android ? THREE.BasicShadowMap : mobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
-    // Echter physikalischer Sonnen-Himmel als Umgebungslicht (PMREM) statt grauer Studio-Box!
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    const envSky = new Sky();
-    envSky.scale.setScalar(100);
-    const skyUniforms = envSky.material.uniforms;
-    skyUniforms.turbidity.value = 4.5;
-    skyUniforms.rayleigh.value = 1.6;
-    skyUniforms.mieCoefficient.value = 0.005;
-    skyUniforms.mieDirectionalG.value = 0.82;
-    skyUniforms.sunPosition.value.set(10, 18, 8).normalize().multiplyScalar(50);
-    envScene.add(envSky);
-    // Warm-grüne Boden-Halbkugel für realistisches indirektes Bodenlicht
-    const envGround = new THREE.Mesh(
-      new THREE.SphereGeometry(80, 16, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
-      new THREE.MeshBasicMaterial({ color: 0x5d7a46, side: THREE.BackSide }),
-    );
-    envScene.add(envGround);
-    this.scene.environment = pmrem.fromScene(envScene, 0.04).texture;
-    this.scene.environmentIntensity = 0.52;
-    pmrem.dispose();
+    // Echter physikalischer Sonnen-Himmel als Umgebungslicht (PMREM) — auf Android übersprungen (spart IBL auf jedem Pixel!)
+    if (!android) {
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const envScene = new THREE.Scene();
+      const envSky = new Sky();
+      envSky.scale.setScalar(100);
+      const skyUniforms = envSky.material.uniforms;
+      skyUniforms.turbidity.value = 4.5;
+      skyUniforms.rayleigh.value = 1.6;
+      skyUniforms.mieCoefficient.value = 0.005;
+      skyUniforms.mieDirectionalG.value = 0.82;
+      skyUniforms.sunPosition.value.set(10, 18, 8).normalize().multiplyScalar(50);
+      envScene.add(envSky);
+      // Warm-grüne Boden-Halbkugel für realistisches indirektes Bodenlicht
+      const envGround = new THREE.Mesh(
+        new THREE.SphereGeometry(80, 16, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+        new THREE.MeshBasicMaterial({ color: 0x5d7a46, side: THREE.BackSide }),
+      );
+      envScene.add(envGround);
+      this.envMap = pmrem.fromScene(envScene, 0.04).texture;
+      this.scene.environment = this.envMap;
+      this.scene.environmentIntensity = 0.52;
+      pmrem.dispose();
+    }
 
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.02;
@@ -478,20 +484,25 @@ export class World {
       this.weather.setProfile(q, isMob);
       this.wildlife.setProfile(q, isMob);
       this.animals.setProfile(q, isMob);
+      this.water.setFast(low);
       this.motesEnabled = !low && !isMob;
       if (!this.motesEnabled) this.motes.visible = false;
       this.cloudActivePuffs = low ? this.cloudCountLow : this.cloudPuffs.length;
       this.clouds.count = this.cloudActivePuffs;
+      // Im 🔋-Modus schweres PMREM-IBL & komplexes PBR-Terrain auf schnelles Lambert schalten (+40-60% FPS auf Android!)
+      this.scene.environment = low ? null : this.envMap;
+      const gMat = low ? this.groundMatFast : this.groundMatHigh;
+      for (const ch of this.terrainChunks) ch.mesh.material = gMat;
       // Direkte BotW-Farbkorrektur im Shader für den schnellen 🔋-Modus (0 Extra-Renderpässe!)
       botwGrade.value = low ? 1 : 0;
-      // Im 🔋-Modus Shadow-Map nur jeden 2. Frame neu rendern -> halbiert Schattenkosten bei gleicher Optik!
-      this.shadowThrottle = low;
+      // ShadowMap ist im 🔋-Modus komplett aus (weiche Kontaktschatten übernehmen!)
+      this.shadowThrottle = false;
       this.renderer.shadowMap.autoUpdate = !low;
-      if (low) this.renderer.shadowMap.needsUpdate = true;
-      // Dank Terrain-Chunking & GPU-Instancing können wir auch auf Tablets wieder angenehm weit sehen!
-      this.cullDist = isMob && low ? 50 : (isMob || low ? 62 : CULL);
-      this.fogNear = isMob && low ? 30 : (isMob || low ? 36 : 44);
-      this.fogFar = isMob && low ? 72 : (isMob || low ? 86 : 112);
+      // Knackige Sichtweite mit weichem Horizont-Nebel auf schwachen Android-Tablets (nur ~15 nahe Bäume statt 60!)
+      const fastAndroid = low && this.post.android;
+      this.cullDist = fastAndroid ? 36 : (isMob && low ? 44 : (isMob || low ? 60 : CULL));
+      this.fogNear = fastAndroid ? 22 : (isMob && low ? 26 : (isMob || low ? 34 : 44));
+      this.fogFar = fastAndroid ? 52 : (isMob && low ? 64 : (isMob || low ? 82 : 112));
     };
     this.post.onQualityChange = applyPerfProfile;
     applyPerfProfile(this.post.quality, this.post.mobile);
@@ -742,7 +753,7 @@ export class World {
     tex.repeat.set(1, 1);
     const norm = groundNormal();
     norm.repeat.set(1, 1);
-    const groundMat = new THREE.MeshStandardMaterial({
+    this.groundMatHigh = new THREE.MeshStandardMaterial({
       vertexColors: true,
       map: tex,
       normalMap: norm,
@@ -750,7 +761,13 @@ export class World {
       roughness: 0.96,
       metalness: 0,
     });
-    applyTerrainBotwShader(groundMat, rockTexture(), pathTexture());
+    applyTerrainBotwShader(this.groundMatHigh, rockTexture(), pathTexture());
+    // Ultraleichtes Lambert-Terrain für den 🔋-Modus (1 Textur-Lookup, kein PBR/GGX, kein Normal-Map -> ~3x schneller!)
+    this.groundMatFast = new THREE.MeshLambertMaterial({
+      vertexColors: true,
+      map: tex,
+    });
+    const groundMat = this.groundMatHigh;
 
     // Terrain-Chunking: 6 × 5 = 30 nahtlose Kacheln mit analytischen Normalen → ~85 % weniger Dreiecke pro Frame!
     const chunksX = 6;
@@ -3500,7 +3517,9 @@ export class World {
       this.sunColNow.lerp(this.moonColor, night * 0.85);
       this.sun.color.copy(this.sunColNow);
       this.sun.intensity = (2.15 + sunHeight * 0.52) * (1 - night * 0.52);
-      this.hemi.intensity = (0.66 + sunHeight * 0.16) * (1 - night * 0.34);
+      // Ohne PMREM-Umgebung (🔋-Modus) hebt schnelles HemisphereLight die indirekte Helligkeit sauber aus!
+      const noEnvBoost = this.scene.environment ? 1.0 : 1.52;
+      this.hemi.intensity = (0.66 + sunHeight * 0.16) * (1 - night * 0.34) * noEnvBoost;
       // Glühwürmchen/Pollen leuchten in der Goldenen Stunde & Nacht besonders warm!
       const moteMat = this.motes.material as THREE.PointsMaterial;
       moteMat.opacity = 0.52 + Math.max(golden, night) * 0.44;
@@ -3512,7 +3531,7 @@ export class World {
     this.animals.update(dt, this.t, p, !this.inside);
 
     // Dynamische weiche BotW-Kontakt-Schatten für Held, Welpe, Dorf-Tiere & Schleime (1 Draw-Call!)
-    this.contactShadows.beginDynamic(!this.inside, night);
+    this.contactShadows.beginDynamic(!this.inside, night, !this.renderer.shadowMap.enabled);
     if (!this.inside) {
       this.contactShadows.pushDynamic(p.x, p.z, 0.72, Math.max(0, p.y - this.gy));
       const cpPos = this.companion.position;

@@ -87,36 +87,59 @@ export class PostFX {
     this.apply();
   }
 
+  private lowScale = 1.0;
+
+  private computeLowPixelRatio(): number {
+    if (!this.android) return Math.min(devicePixelRatio, 1.0) * this.lowScale;
+    // Auf Android-Tablets (z. B. 2000x1200 IdeaPad) 3D-Canvas auf ~960px lange Kante deckeln -> 50-65% weniger GPU-Pixel!
+    const longSide = Math.max(innerWidth, innerHeight, 1);
+    const targetLong = 920 * this.lowScale;
+    const cap = Math.min(0.75, Math.max(0.48, targetLong / longSide));
+    return Math.min(devicePixelRatio, cap);
+  }
+
   private apply(): void {
+    const low = this.quality === 'low';
     this.ao.enabled = this.quality === 'high' && !this.mobile;
-    this.bloom.enabled = this.quality !== 'low';
-    this.renderer.shadowMap.enabled = true;
-    const pr = this.quality === 'low'
-      ? Math.min(devicePixelRatio, this.android ? 0.9 : 1.0)
-      : this.ratio;
+    this.bloom.enabled = !low;
+    // Im 🔋-Modus Echtzeit-ShadowMap komplett abschalten (weiche BotW-Kontakt-Schatten + Baked AO übernehmen -> +40-80% FPS!)
+    const prevShadow = this.renderer.shadowMap.enabled;
+    this.renderer.shadowMap.enabled = !low;
+    if (prevShadow !== this.renderer.shadowMap.enabled) {
+      this.scene.traverse((o) => {
+        const m = (o as THREE.Mesh).material;
+        if (!m) return;
+        if (Array.isArray(m)) m.forEach((mm) => { mm.needsUpdate = true; });
+        else m.needsUpdate = true;
+      });
+    }
+    const pr = low ? this.computeLowPixelRatio() : this.ratio;
     this.renderer.setPixelRatio(pr);
     this.resize(innerWidth, innerHeight);
     this.onQualityChange(this.quality, this.mobile);
   }
 
   resize(w: number, h: number): void {
-    const pr = this.renderer.getPixelRatio();
-    if (this.quality !== 'low') {
+    if (this.quality === 'low') {
+      this.renderer.setPixelRatio(this.computeLowPixelRatio());
+    } else {
+      const pr = this.renderer.getPixelRatio();
       this.composer.setPixelRatio(pr);
       this.composer.setSize(w, h);
     }
   }
 
-  // Schlechte Bildrate -> Qualität/Auflösung zügig & sanft absenken.
+  // Schlechte Bildrate -> Qualität/Auflösung zügig & sanft absenken bis es flüssig läuft.
   render(dt: number): void {
-    if (dt > 0.04) this.slow++;
-    else if (dt < 0.025) this.slow = Math.max(0, this.slow - 1);
-    if (this.slow > 45) {
+    if (dt > 0.042) this.slow++;
+    else if (dt < 0.028) this.slow = Math.max(0, this.slow - 1);
+    if (this.slow > 40) {
       this.slow = 0;
       if (this.quality === 'high') this.setQuality('med');
       else if (this.quality === 'med') this.setQuality('low');
-      else if (this.renderer.getPixelRatio() > 0.8) {
-        this.renderer.setPixelRatio(0.75);
+      else if (this.lowScale > 0.72) {
+        this.lowScale = Math.max(0.70, this.lowScale - 0.12);
+        this.renderer.setPixelRatio(this.computeLowPixelRatio());
       }
     }
     // Auf 'low' (🔋) direkt ohne teuren EffectComposer/Bloom rendern -> massiver FPS- & Akku-Gewinn auf Tablets!

@@ -97,11 +97,12 @@ export class ContactShadows {
   }
 
   /** Startet den dynamischen Schatten-Frame für Held, Welpe, Tiere & Schleime. */
-  beginDynamic(visible: boolean, night: number): void {
+  beginDynamic(visible: boolean, night: number, stronger = false): void {
     this.group.visible = visible;
     this.dynIdx = 0;
-    // Bei Nacht sind Bodenschatten zarter als in der Mittagssonne
-    this.mat.opacity = 0.44 * (1 - night * 0.45);
+    // Ohne Echtzeit-ShadowMap (🔋-Modus) tragen die weichen Kontaktschatten die volle Boden-Plastizität!
+    const base = stronger ? 0.58 : 0.42;
+    this.mat.opacity = base * (1 - night * 0.45);
   }
 
   /** Fügt einen dynamischen Kontaktschatten hinzu (heightAbove verkleinert den Schatten beim Springen/Gleiten!). */

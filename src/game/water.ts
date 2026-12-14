@@ -49,10 +49,16 @@ export class WaterSystem {
     uSky: { value: THREE.Color };
     uSunColor: { value: THREE.Color };
     uSunDir: { value: THREE.Vector3 };
+    uFast: { value: number };
   }> = [];
 
   constructor() {
     const rng = seeded(909);
+    const fishBodyGeo = new THREE.SphereGeometry(0.11, 8, 6);
+    const fishTailGeo = new THREE.ConeGeometry(0.08, 0.19, 4);
+    fishTailGeo.rotateX(Math.PI / 2);
+    const fishCols = [0xf26835, 0xffbe3d, 0xf8f3eb, 0xe84d3c];
+    const fishMats = fishCols.map((col) => new THREE.MeshLambertMaterial({ color: col }));
 
     for (const p of PONDS) {
       // Die Teichmulde ist ~0.58m tief eingegraben → Wasserspiegel liegt natürlich eingebettet auf +0.44m über Beckengrund!
@@ -64,16 +70,16 @@ export class WaterSystem {
         uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.38).normalize() },
         uShallow: { value: new THREE.Color(p.shallow) },
         uDeep: { value: new THREE.Color(p.deep) },
+        uFast: { value: 0 },
       };
       this.uniforms.push(u);
 
       // Sanft abfallender sandig-steiniger Uferrand unter dem Wasser
-      const bedGeo = new THREE.CircleGeometry(1.14, 36);
+      const bedGeo = new THREE.CircleGeometry(1.14, 28);
       bedGeo.rotateX(-Math.PI / 2);
-      const bedMat = new THREE.MeshStandardMaterial({
+      const bedMat = new THREE.MeshLambertMaterial({
         color: 0x9c8e72,
         map: pathTexture(),
-        roughness: 0.94,
         transparent: true,
         opacity: 0.75,
         depthWrite: false,
@@ -82,10 +88,12 @@ export class WaterSystem {
       bed.position.set(p.x, y - 0.36, p.z);
       bed.scale.set(p.rx, 1, p.rz);
       bed.receiveShadow = true;
+      bed.matrixAutoUpdate = false;
+      bed.updateMatrix();
       this.group.add(bed);
 
       // Animierte BotW-Wasseroberfläche
-      const wGeo = new THREE.CircleGeometry(1.0, 44);
+      const wGeo = new THREE.CircleGeometry(1.0, 32);
       wGeo.rotateX(-Math.PI / 2);
       const wMat = new THREE.ShaderMaterial({
         uniforms: u,
@@ -113,6 +121,7 @@ export class WaterSystem {
           uniform vec3 uSunDir;
           uniform vec3 uShallow;
           uniform vec3 uDeep;
+          uniform float uFast;
           varying vec2 vLocal;
           varying vec3 vWorldPos;
 
@@ -131,8 +140,23 @@ export class WaterSystem {
             float r = length(vLocal) / warp;
             if (r > 1.0) discard;
 
-            // Normale aus 2D-Wellen-Ableitung
             vec2 wp = vWorldPos.xz;
+            float depth = smoothstep(0.98, 0.18, r);
+            vec3 waterCol = mix(uShallow, uDeep, pow(depth, 0.85));
+
+            // Schneller Tablet-Pfad im 🔋-Modus (spart 12 sin/cos pro Pixel bei schönem Glitzer-Look!)
+            if (uFast > 0.5) {
+              float w = sin(wp.x * 2.4 + uTime * 1.7) * cos(wp.y * 2.2 - uTime * 1.4);
+              vec3 col = mix(waterCol, mix(uSky * 1.05, uSunColor, 0.22), 0.34 + w * 0.06);
+              col += uSunColor * smoothstep(0.65, 0.98, w * 0.5 + 0.5) * 0.28;
+              float shoreBand = smoothstep(0.78, 0.94, r) * (1.0 - smoothstep(0.95, 1.0, r));
+              col = mix(col, vec3(0.97, 0.99, 1.0), shoreBand * 0.65);
+              float alpha = smoothstep(1.0, 0.86, r) * mix(0.72, 0.90, depth);
+              gl_FragColor = vec4(col, alpha);
+              return;
+            }
+
+            // Normale aus 2D-Wellen-Ableitung
             float e = 0.12;
             float h0 = wave(wp, uTime);
             float hx = wave(wp + vec2(e, 0.0), uTime);
@@ -141,10 +165,6 @@ export class WaterSystem {
 
             vec3 V = normalize(cameraPosition - vWorldPos);
             vec3 L = normalize(uSunDir);
-
-            // Tiefen-Farbverlauf (Ufer kristallklar türkis -> Mitte tiefblau)
-            float depth = smoothstep(0.98, 0.18, r);
-            vec3 waterCol = mix(uShallow, uDeep, pow(depth, 0.85));
 
             // Sanfte Kaustik-Lichtlinien im flachen Bereich
             float caustic = smoothstep(0.35, 0.85, sin(wp.x * 3.5 + uTime * 1.4) * cos(wp.y * 3.2 - uTime * 1.2) * 0.5 + 0.5);
@@ -177,6 +197,8 @@ export class WaterSystem {
       water.position.set(p.x, y, p.z);
       water.scale.set(p.rx, 1, p.rz);
       water.renderOrder = 2;
+      water.matrixAutoUpdate = false;
+      water.updateMatrix();
       this.group.add(water);
 
       // Natürliche Ufersteine rund um den Teich
@@ -190,6 +212,8 @@ export class WaterSystem {
         rock.scale.setScalar(0.35 + rng() * 0.45);
         rock.position.set(sx, heightAt(sx, sz) - 0.05, sz);
         rock.rotation.y = rng() * Math.PI * 2;
+        rock.matrixAutoUpdate = false;
+        rock.updateMatrix();
         this.group.add(rock);
       }
 
@@ -202,20 +226,19 @@ export class WaterSystem {
           lily.position.set(p.x + Math.cos(a) * p.rx * d, y + 0.01, p.z + Math.sin(a) * p.rz * d);
           lily.scale.setScalar(0.65 + rng() * 0.45);
           lily.rotation.y = rng() * Math.PI * 2;
+          lily.matrixAutoUpdate = false;
+          lily.updateMatrix();
           this.group.add(lily);
         }
       }
 
-      // Lebendige Kois / Teichfische unter der Wasseroberfläche (schwimmen weg, wenn man ins Wasser watet!)
-      const fishCols = [0xf26835, 0xffbe3d, 0xf8f3eb, 0xe84d3c];
+      // Lebendige Kois / Teichfische unter der Wasseroberfläche (geteilte Geometrie & Material!)
       for (let i = 0; i < 4; i++) {
         const fg = new THREE.Group();
-        const col = fishCols[i % fishCols.length];
-        const fmat = new THREE.MeshStandardMaterial({ color: col, roughness: 0.35, metalness: 0.08 });
-        const body = new THREE.Mesh(new THREE.SphereGeometry(0.11, 10, 8), fmat);
+        const fmat = fishMats[i % fishMats.length];
+        const body = new THREE.Mesh(fishBodyGeo, fmat);
         body.scale.set(0.58, 0.65, 1.9);
-        const tail = new THREE.Mesh(new THREE.ConeGeometry(0.08, 0.19, 5), fmat);
-        tail.rotation.x = Math.PI / 2;
+        const tail = new THREE.Mesh(fishTailGeo, fmat);
         tail.position.z = -0.22;
         fg.add(body, tail);
         this.group.add(fg);
@@ -231,6 +254,12 @@ export class WaterSystem {
         });
       }
     }
+  }
+
+  /** Schaltet den leichten Wasser-Shader für den 🔋-Modus ein/aus. */
+  setFast(fast: boolean): void {
+    const v = fast ? 1 : 0;
+    for (const u of this.uniforms) u.uFast.value = v;
   }
 
   update(

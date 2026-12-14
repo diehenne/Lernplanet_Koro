@@ -1,4 +1,7 @@
 import * as THREE from 'three';
+import { isMobileOrTablet } from './post';
+
+const ANISO = isMobileOrTablet() ? 1 : 4;
 
 function rng(seed: number): () => number {
   let s = seed >>> 0;
@@ -60,7 +63,7 @@ function normalFromHeight(heights: Float32Array, size: number, strength = 2.5): 
   tex.generateMipmaps = true;
   tex.minFilter = THREE.LinearMipmapLinearFilter;
   tex.magFilter = THREE.LinearFilter;
-  tex.anisotropy = 4;
+  tex.anisotropy = ANISO;
   tex.needsUpdate = true;
   return tex;
 }
@@ -73,7 +76,7 @@ function makeCanvas(size: number, paint: (g: CanvasRenderingContext2D, r: () => 
   const t = new THREE.CanvasTexture(c);
   t.wrapS = t.wrapT = THREE.RepeatWrapping;
   t.colorSpace = THREE.SRGBColorSpace;
-  t.anisotropy = 4;
+  t.anisotropy = ANISO;
   return t;
 }
 
@@ -97,7 +100,7 @@ function loadPbr(file: string, isColor: boolean): THREE.Texture {
   const tex = texLoader!.load(baseTexUrl() + file);
   tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
   tex.colorSpace = isColor ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-  tex.anisotropy = 4;
+  tex.anisotropy = ANISO;
   fileCache[file] = tex;
   return tex;
 }

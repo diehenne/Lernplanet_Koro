@@ -237,26 +237,43 @@ function allStations() {
     ...AREAS.filter((a) => found.includes(a.id)).flatMap(areaStations),
   ];
 }
+const miniBuf = document.createElement('canvas');
+miniBuf.width = miniBuf.height = 24;
+const miniBufCtx = miniBuf.getContext('2d')!;
+const miniImg = miniBufCtx.createImageData(24, 24);
+
 function drawMinimap(): void {
   const show = !!current && inGame && !world.paused;
   mini.style.display = current && inGame && !world.inside ? 'block' : 'none';
   if (!show || world.inside) return;
   const g = mini.getContext('2d')!;
   const p = world.hero.position;
-  const n = 45, px = mini.width / n, span = (MINI_R * 2) / n;
+  // Ultraschnelles 24x24 ImageData-Raster (0 String-Allokationen, 1x drawImage statt 2025x fillRect -> kein CPU-Ruckler!)
+  const n = 24, span = (MINI_R * 2) / n;
+  const data = miniImg.data;
+  let ptr = 0;
   for (let j = 0; j < n; j++) {
+    const z = p.z - MINI_R + (j + 0.5) * span;
     for (let i = 0; i < n; i++) {
-      const x = p.x - MINI_R + (i + 0.5) * span, z = p.z - MINI_R + (j + 0.5) * span;
-      let col = '#1d262c';
+      const x = p.x - MINI_R + (i + 0.5) * span;
       if (x >= X0 && x <= X1 && z >= Z0 && z <= Z1 && world.seen(x, z)) {
         const base = mapRGB(x, z);
         const k = 0.75 + Math.min(1, heightAt(x, z) / 5) * 0.4;
-        col = `rgb(${Math.min(255, base[0] * k)},${Math.min(255, base[1] * k)},${Math.min(255, base[2] * k)})`;
+        data[ptr] = Math.min(255, (base[0] * k) | 0);
+        data[ptr + 1] = Math.min(255, (base[1] * k) | 0);
+        data[ptr + 2] = Math.min(255, (base[2] * k) | 0);
+      } else {
+        data[ptr] = 29;
+        data[ptr + 1] = 38;
+        data[ptr + 2] = 44;
       }
-      g.fillStyle = col;
-      g.fillRect(i * px, j * px, px + 0.5, px + 0.5);
+      data[ptr + 3] = 255;
+      ptr += 4;
     }
   }
+  miniBufCtx.putImageData(miniImg, 0, 0);
+  g.imageSmoothingEnabled = true;
+  g.drawImage(miniBuf, 0, 0, mini.width, mini.height);
   const stations = allStations();
   for (const st of stations) {
     const dx = ((st.x - p.x) / (MINI_R * 2)) * mini.width + mini.width / 2, dy = ((st.z - p.z) / (MINI_R * 2)) * mini.height + mini.height / 2;
@@ -291,7 +308,7 @@ function drawMinimap(): void {
   g.stroke();
   g.restore();
 }
-setInterval(drawMinimap, 200);
+setInterval(drawMinimap, 350);
 
 // Sterne sind Lebensenergie: ohne gelöste Aufgabe (egal welches Fach) schwinden sie
 const WARN_AT = 180;

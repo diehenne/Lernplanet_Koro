@@ -173,8 +173,8 @@ export class Grass {
 
   /** Passt Gras-Radius, Dichte & Schattenempfang dynamisch an Tablet/Desktop und Qualitätsstufe an. */
   setProfile(quality: 'low' | 'med' | 'high', mobile: boolean): void {
-    const nextR = mobile ? (quality === 'low' ? 11.5 : 16) : (quality === 'low' ? 16 : 28);
-    const nextC = mobile ? (quality === 'low' ? 0.78 : 0.62) : (quality === 'low' ? 0.60 : 0.44);
+    const nextR = mobile ? (quality === 'low' ? 8.2 : 15) : (quality === 'low' ? 15 : 28);
+    const nextC = mobile ? (quality === 'low' ? 0.94 : 0.64) : (quality === 'low' ? 0.62 : 0.44);
     this.mesh.receiveShadow = !mobile && quality !== 'low';
     if (nextR !== this.radius || nextC !== this.cell) {
       this.radius = nextR;
