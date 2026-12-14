@@ -314,7 +314,32 @@ function updateHud(): void {
   }
   if (r) r.innerHTML = `${GEM} ${balance(p)}`;
   if (t) t.textContent = p.tool ? itemById(p.tool).emoji : '✋';
+  renderQuickbar();
   syncWarnOverlay();
+}
+
+function renderQuickbar(): void {
+  const bar = document.getElementById('quickbar');
+  if (!bar || !current) return;
+  const p = current;
+  const owned = TOOLS.filter((id) => (p.inventory[id] ?? 0) > 0);
+  bar.classList.toggle('hidden', owned.length === 0);
+  if (!owned.length) { bar.innerHTML = ''; return; }
+  bar.innerHTML = owned
+    .map((id) => {
+      const def = itemById(id);
+      const sel = p.tool === id ? ' sel' : '';
+      return `<button class="qb${sel}" data-tool="${id}" title="${def.name}">${def.emoji}</button>`;
+    })
+    .join('');
+  bar.querySelectorAll<HTMLButtonElement>('button.qb').forEach((b) => {
+    b.addEventListener('mousedown', (e) => e.preventDefault());
+    b.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      const id = b.dataset.tool!;
+      equip(p.tool === id ? null : id);
+    });
+  });
 }
 
 function setRegionChip(): void {
@@ -337,6 +362,9 @@ function hud(): void {
     <button class="alt" id="music" title="${de.mute}">${speechOn() || musicOn() ? '🎵' : '🔕'}<span class="g">Create</span></button>
     <button class="alt" id="gfx" title="Grafik">${GFX[world.quality] ?? '✨'}</button>
 </span></div>
+    <div id="reticle" class="hidden" aria-hidden="true"></div>
+    <div id="glide-hint" class="hidden">🍃 Nochmal springen = Gleiten</div>
+    <div id="quickbar" class="hidden"></div>
     <div id="actions"><button class="alt hidden" id="a-pick" title="${de.actions.pickup}">✋</button>
     <button id="a-act" class="hidden"></button>
     <button class="alt" id="a-run" title="${de.actions.run}">🏃<span class="g">R1</span></button>
@@ -381,11 +409,14 @@ function hud(): void {
   if (lastCtx) applyContext(lastCtx);
 }
 
-let lastCtx: { action: ActionKind; pickup: boolean } | null = null;
-function applyContext(c: { action: ActionKind; pickup: boolean }): void {
+let lastCtx: { action: ActionKind; pickup: boolean; canGlide?: boolean; aiming?: boolean } | null = null;
+function applyContext(c: { action: ActionKind; pickup: boolean; canGlide?: boolean; aiming?: boolean }): void {
   lastCtx = c;
   const act = document.getElementById('a-act');
   const pick = document.getElementById('a-pick');
+  const jump = document.getElementById('a-jump');
+  const ret = document.getElementById('reticle');
+  const gh = document.getElementById('glide-hint');
   if (act) {
     act.classList.toggle('hidden', !c.action);
     if (c.action) act.innerHTML = `${ACTION_ICON[c.action]} ${de.actions[c.action]}<span class="g sq">□</span>`;
@@ -394,6 +425,11 @@ function applyContext(c: { action: ActionKind; pickup: boolean }): void {
     pick.classList.toggle('hidden', !c.pickup);
     pick.innerHTML = `${world.isPlacing ? `✖ ${de.actions.cancel}` : `✋ ${de.actions.pickup}`}<span class="g ci">◯</span>`;
   }
+  if (jump) {
+    jump.innerHTML = `${c.canGlide ? '🍃' : '⤒'}<span class="g x">✕</span>`;
+  }
+  if (ret) ret.classList.toggle('hidden', !c.aiming);
+  if (gh) gh.classList.toggle('hidden', !c.canGlide);
 }
 
 function say(text: string, ms = 8000, full = false): void {
@@ -726,7 +762,18 @@ world.onFire = () => {
   if (!current) return;
   world.paused = true;
   syncWarnOverlay();
-  openCampfire({ root: overlay, profile: current, op: region, save, onChange: () => { idle = 0; updateHud(); }, onClose: closeModal });
+  openCampfire({
+    root: overlay,
+    profile: current,
+    op: region,
+    save,
+    onChange: () => { idle = 0; updateHud(); },
+    onClose: closeModal,
+    onTime: (m) => {
+      world.setTimeOfDay(m);
+      toast(m === 'day' ? '☀️ Sonniger Tag!' : m === 'golden' ? '🌅 Goldene Stunde!' : '🌙 Sternennacht!');
+    },
+  });
 };
 
 world.onHurt = () => {

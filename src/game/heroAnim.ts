@@ -21,6 +21,10 @@ export interface HeroAnimInput {
   surface?: SurfaceKind;
   lookAtYaw?: number;
   lookAtPitch?: number;
+  /** Vorwärts-Beschleunigung (>0 Loslaufen, <0 Abbremsen) für realistisches Körpergewicht. */
+  accelForward?: number;
+  /** Abstand zum Boden für natürliche Vor-Landungs-Beinstreckung. */
+  groundDist?: number;
 }
 
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
@@ -57,6 +61,13 @@ interface Ripple {
   t: number;
   dur: number;
   maxScale: number;
+}
+
+interface Footprint {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  life: number;
+  maxLife: number;
 }
 
 interface SlashArc {
@@ -110,12 +121,18 @@ export class HeroAnimator {
   private climbBlend = 0;
   private glideBlend = 0;
 
-  // Weiche sekundäre Kinematik
+  // Weiche sekundäre Kinematik & lebendige Idle-Posen
   private bankSmooth = 0;
   private slopeSmooth = 0;
+  private accelSmooth = 0;
   private tailLag = 0;
   private lookYawSmooth = 0;
   private lookPitchSmooth = 0;
+  private idleTime = 0;
+  private idleGlanceT = 0;
+  private idleGlanceWait = 3.4;
+  private idleGlanceYaw = 0;
+  private idleGlancePitch = 0;
   private skidCd = 0;
   private glideWindCd = 0;
 
@@ -134,22 +151,44 @@ export class HeroAnimator {
   private swordCombo = 0;
   private comboResetT = 0;
 
-  // Partikel-Pool, Wasser-Ringe & Schwertbögen
+  // Partikel-Pool, Wasser-Ringe, Fußspuren & Schwertbögen
   private particles: Particle[] = [];
   private particleIdx = 0;
   private ripples: Ripple[] = [];
+  private footprints: Footprint[] = [];
+  private footprintIdx = 0;
   private slashes: SlashArc[] = [];
   private sphereGeo = new THREE.SphereGeometry(0.11, 8, 6);
   private chipGeo = new THREE.BoxGeometry(0.14, 0.08, 0.08);
   private leafGeo = new THREE.PlaneGeometry(0.22, 0.14);
+  private footprintGeo = new THREE.CircleGeometry(0.11, 10);
   private rippleGeo = new THREE.RingGeometry(0.18, 0.28, 24);
   private slashGeo = new THREE.RingGeometry(0.68, 1.44, 22, 1, -Math.PI / 2 - 0.9, 1.8);
   private spinSlashGeo = new THREE.RingGeometry(0.72, 1.85, 32);
 
   constructor() {
+    this.footprintGeo.rotateX(-Math.PI / 2);
+    this.footprintGeo.scale(0.85, 1, 1.38);
     this.rippleGeo.rotateX(-Math.PI / 2);
     this.slashGeo.rotateX(-Math.PI / 2);
     this.spinSlashGeo.rotateX(-Math.PI / 2);
+
+    for (let i = 0; i < 36; i++) {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x9aa8b8,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      });
+      const mesh = new THREE.Mesh(this.footprintGeo, mat);
+      mesh.visible = false;
+      mesh.renderOrder = 2;
+      this.fxGroup.add(mesh);
+      this.footprints.push({ mesh, mat, life: 0, maxLife: 14 });
+    }
 
     for (let i = 0; i < 96; i++) {
       const mat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 1, side: THREE.DoubleSide });
@@ -471,6 +510,9 @@ export class HeroAnimator {
       this.spawnWaterRipple(pos.x + rx, pos.y + 0.12, pos.z + rz, 2.7);
       return;
     }
+    if (surface === 'snow' || surface === 'sand') {
+      this.spawnFootprint(pos.x + rx, pos.y + 0.025, pos.z + rz, yaw, surface);
+    }
     const col = SURFACE_DUST[surface];
     const count = surface === 'snow' ? 3 : 2;
     for (let i = 0; i < count; i++) {
@@ -490,6 +532,18 @@ export class HeroAnimator {
         'sphere',
       );
     }
+  }
+
+  private spawnFootprint(x: number, y: number, z: number, yaw: number, surface: SurfaceKind): void {
+    const f = this.footprints[this.footprintIdx];
+    this.footprintIdx = (this.footprintIdx + 1) % this.footprints.length;
+    f.mesh.position.set(x, y, z);
+    f.mesh.rotation.y = yaw;
+    f.mat.color.setHex(surface === 'snow' ? 0x8ea4be : 0x9c7948);
+    f.mat.opacity = surface === 'snow' ? 0.42 : 0.36;
+    f.mesh.visible = true;
+    f.life = 14;
+    f.maxLife = 14;
   }
 
   private spawnClimbCrumble(pos: THREE.Vector3, yaw: number, side: number): void {
@@ -580,9 +634,32 @@ export class HeroAnimator {
 
     this.bankSmooth = lerp(this.bankSmooth, clamp(turnRate * 0.085, -0.32, 0.32), Math.min(1, dt * 10));
     this.slopeSmooth = lerp(this.slopeSmooth, clamp(slopePitch, -0.32, 0.38), Math.min(1, dt * 9));
+    this.accelSmooth = lerp(this.accelSmooth, clamp((inp.accelForward ?? 0) * 0.018, -0.18, 0.22), Math.min(1, dt * 8));
     this.tailLag = lerp(this.tailLag, clamp(-turnRate * 0.14, -0.55, 0.55), Math.min(1, dt * 7));
-    this.lookYawSmooth = lerp(this.lookYawSmooth, clamp(inp.lookAtYaw ?? 0, -0.68, 0.68), Math.min(1, dt * 7));
-    this.lookPitchSmooth = lerp(this.lookPitchSmooth, clamp(inp.lookAtPitch ?? 0, -0.32, 0.36), Math.min(1, dt * 7));
+
+    // Lebendiges neugieriges Umschauen beim Stehen (nie starr wie eine Statue!)
+    if (!inp.moving && !inp.air && !climbing) {
+      this.idleTime += dt;
+      if (this.idleGlanceT > 0) {
+        this.idleGlanceT -= dt;
+      } else {
+        this.idleGlanceWait -= dt;
+        if (this.idleGlanceWait <= 0) {
+          this.idleGlanceT = 1.6 + Math.random() * 1.1;
+          this.idleGlanceWait = 3.2 + Math.random() * 3.4;
+          this.idleGlanceYaw = (Math.random() - 0.5) * 0.72;
+          this.idleGlancePitch = (Math.random() - 0.42) * 0.26;
+        }
+      }
+    } else {
+      this.idleTime = 0;
+      this.idleGlanceT = 0;
+    }
+    const glanceBlend = this.idleGlanceT > 0 ? Math.sin(clamp01(this.idleGlanceT / 1.8) * Math.PI) : 0;
+    const targetLookYaw = Math.abs(inp.lookAtYaw ?? 0) > 0.05 ? (inp.lookAtYaw ?? 0) : this.idleGlanceYaw * glanceBlend;
+    const targetLookPitch = Math.abs(inp.lookAtYaw ?? 0) > 0.05 ? (inp.lookAtPitch ?? 0) : this.idleGlancePitch * glanceBlend;
+    this.lookYawSmooth = lerp(this.lookYawSmooth, clamp(targetLookYaw, -0.68, 0.68), Math.min(1, dt * 6));
+    this.lookPitchSmooth = lerp(this.lookPitchSmooth, clamp(targetLookPitch, -0.32, 0.36), Math.min(1, dt * 6));
 
     // 2. Kontinuierliche Schritt- & Kletterphase + Oberflächen-Partikel
     if (this.moveBlend > 0.02) {
@@ -640,24 +717,30 @@ export class HeroAnimator {
     const sxz = 1 - this.squash * 0.44;
     body.scale.set(sxz, 1 + this.squash, sxz);
 
-    // 4. Beine & Knie (Boden → Luft → Klettern → Gleiten)
+    // 4. Beine & Knie (Boden mit echtem Waten & Gewichtsverlagerung → Luft mit Vor-Landungs-Streckung → Klettern → Gleiten)
     const s0 = Math.sin(this.walkPhase);
     const c0 = Math.cos(this.walkPhase);
+    const wading = surface === 'water' && !inp.air && !climbing ? 1 : 0;
     const strideAmp = lerp(0.58, 0.98, this.runBlend) * this.moveBlend;
-    const liftKnee = lerp(0.58, 1.12, this.runBlend) * this.moveBlend;
+    const liftKnee = (lerp(0.58, 1.12, this.runBlend) + wading * 0.38) * this.moveBlend;
     const trailKnee = lerp(0.16, 0.36, this.runBlend) * this.moveBlend;
 
-    let leg0x = -s0 * strideAmp;
-    let leg1x = s0 * strideAmp;
-    let knee0x = Math.max(0, c0) * liftKnee + Math.max(0, s0) * trailKnee;
-    let knee1x = Math.max(0, -c0) * liftKnee + Math.max(0, -s0) * trailKnee;
+    // Sanftes entspanntes Standbein-Spielbein im Stand
+    const idleShift = Math.sin(inp.t * 0.72) * clamp01(this.idleTime / 2.5);
+    const idleIdleMask = (1 - this.moveBlend) * (1 - this.airBlend) * (1 - this.climbBlend) * (1 - this.glideBlend);
 
-    // Sprung-/Fall-Beinpose (Antizipation → Scheitelpunkt → Fall)
+    let leg0x = -s0 * strideAmp + Math.max(0, idleShift) * 0.06 * idleIdleMask;
+    let leg1x = s0 * strideAmp + Math.max(0, -idleShift) * 0.06 * idleIdleMask;
+    let knee0x = Math.max(0, c0) * liftKnee + Math.max(0, s0) * trailKnee + Math.max(0, idleShift) * 0.1 * idleIdleMask;
+    let knee1x = Math.max(0, -c0) * liftKnee + Math.max(0, -s0) * trailKnee + Math.max(0, -idleShift) * 0.1 * idleIdleMask;
+
+    // Sprung-/Fall-Beinpose (Antizipation → Scheitelpunkt → natürliche Vor-Landungs-Beinstreckung!)
     const rise = clamp01((inp.vy + 2) / 10);
-    const airLeg0 = lerp(-0.22, -0.82, rise);
-    const airLeg1 = lerp(0.22, 0.44, rise);
-    const airKnee0 = lerp(0.45, 1.16, rise);
-    const airKnee1 = lerp(0.32, 0.52, rise);
+    const preLand = inp.vy < -1.5 && (inp.groundDist ?? 9) < 1.85 ? clamp01(1 - (inp.groundDist ?? 9) / 1.85) : 0;
+    const airLeg0 = lerp(lerp(-0.22, -0.82, rise), -0.08, preLand * 0.75);
+    const airLeg1 = lerp(lerp(0.22, 0.44, rise), 0.06, preLand * 0.75);
+    const airKnee0 = lerp(lerp(0.45, 1.16, rise), 0.22, preLand * 0.8);
+    const airKnee1 = lerp(lerp(0.32, 0.52, rise), 0.22, preLand * 0.8);
 
     leg0x = lerp(leg0x, airLeg0, this.airBlend);
     leg1x = lerp(leg1x, airLeg1, this.airBlend);
@@ -682,30 +765,33 @@ export class HeroAnimator {
     knee0x = lerp(knee0x, 0.42 + gSway * 0.5, this.glideBlend);
     knee1x = lerp(knee1x, 0.52 - gSway * 0.5, this.glideBlend);
 
-    // 5. Körper-Wippen, Kurvenneigung, Hang-Ausrichtung & Kopf-Look-At
+    // 5. Körper-Wippen, echte Hüft-Gewichtsverlagerung, Kurvenneigung, Hang-Ausrichtung & Kopf-Look-At
     const groundBob = Math.abs(s0) * lerp(0.055, 0.118, this.runBlend) * this.moveBlend * (1 - this.airBlend) * (1 - this.climbBlend) * (1 - this.glideBlend);
     const idleFactor = (1 - this.moveBlend) * (1 - this.airBlend) * (1 - this.climbBlend) * (1 - this.glideBlend);
-    const breath = Math.sin(inp.t * 2.4) * 0.015 * idleFactor;
+    const breath = Math.sin(inp.t * 2.4) * 0.016 * idleFactor;
     let bodyY = groundBob + breath + Math.sin(this.climbPhase * 2) * 0.035 * this.climbBlend + Math.sin(inp.t * 3.2) * 0.04 * this.glideBlend;
+    // Sanfte seitliche Gewichtsverlagerung über das Standbein (Laufen + entspanntes Stehen)
+    const bodyX = (-c0 * lerp(0.034, 0.018, this.runBlend) * this.moveBlend + idleShift * 0.028 * idleFactor) * (1 - this.airBlend) * (1 - this.climbBlend);
     let bodyRotY = 0;
 
     // Banking beim Laufen + Gleiten!
     const bankAmt = this.bankSmooth * (this.moveBlend * 0.75 + this.glideBlend * 1.45);
-    const bodyRoll = c0 * lerp(0.032, 0.056, this.runBlend) * this.moveBlend * (1 - this.airBlend) - bankAmt;
+    const bodyRoll = c0 * lerp(0.034, 0.058, this.runBlend) * this.moveBlend * (1 - this.airBlend) + idleShift * 0.022 * idleFactor - bankAmt;
 
-    // Oberkörper neigt sich bergauf vor, bergab leicht zurück, beim Klettern an die Wand
+    // Oberkörper neigt sich bei Beschleunigung/Bergauf vor, beim Abbremsen leicht zurück!
     const skidLean = inp.skidding && !inp.air ? -0.18 : 0;
     let torsoX =
       (lerp(0.08, 0.25, this.runBlend) + this.slopeSmooth * 0.52 + skidLean) * this.moveBlend +
+      this.accelSmooth * (1 - this.climbBlend) * (1 - this.glideBlend) +
       clamp(-inp.vy * 0.025, -0.14, 0.18) * this.airBlend;
     torsoX = lerp(torsoX, 0.22, this.climbBlend);
     torsoX = lerp(torsoX, 0.18 + Math.sin(inp.t * 2.8) * 0.04, this.glideBlend);
 
-    let torsoY = -s0 * lerp(0.11, 0.21, this.runBlend) * this.moveBlend * (1 - this.airBlend);
+    let torsoY = -s0 * lerp(0.12, 0.22, this.runBlend) * this.moveBlend * (1 - this.airBlend);
     torsoY = lerp(torsoY, cs * 0.22, this.climbBlend);
     torsoY = lerp(torsoY, 0, this.glideBlend);
 
-    let torsoZ = -c0 * lerp(0.03, 0.05, this.runBlend) * this.moveBlend * (1 - this.airBlend) - bankAmt * 0.45;
+    let torsoZ = -c0 * lerp(0.035, 0.055, this.runBlend) * this.moveBlend * (1 - this.airBlend) - bankAmt * 0.45;
     torsoZ = lerp(torsoZ, -cs * 0.08, this.climbBlend);
 
     // Kopf hält Blick stabil, schaut neugierig zu nahen Zielen (Look-At) oder nach oben beim Klettern
@@ -718,31 +804,34 @@ export class HeroAnimator {
     headX = lerp(headX, -0.12, this.glideBlend);
 
     let headY =
-      -torsoY * 0.45 +
-      Math.sin(inp.t * 0.85) * 0.11 * idleFactor +
+      -torsoY * 0.48 +
+      Math.sin(inp.t * 0.85) * 0.08 * idleFactor +
       this.lookYawSmooth * (1 - this.climbBlend * 0.7);
-    let headZ = Math.sin(inp.t * 1.45) * 0.045 * idleFactor - bodyRoll * 0.45;
+    let headZ = Math.sin(inp.t * 1.45) * 0.04 * idleFactor + this.lookYawSmooth * 0.14 * idleFactor - bodyRoll * 0.48;
 
-    // 6. Arme & Ellbogen
-    const armAmp = lerp(0.5, 0.96, this.runBlend) * this.moveBlend;
-    const idleArmZ = 0.13 + Math.sin(inp.t * 2.4) * 0.025 * idleFactor;
-    const runElbow = lerp(-0.42, -1.1, this.runBlend);
+    // 6. Arme & Ellbogen mit natürlichem Pendel-Follow-Through (Unterarm schwingt leicht verzögert nach!)
+    const armAmp = lerp(0.52, 0.98, this.runBlend) * this.moveBlend;
+    const wadeArmFlare = wading * 0.24 * this.moveBlend;
+    const stopFlare = Math.max(0, -this.accelSmooth) * 1.2;
+    const idleArmZ = 0.13 + Math.sin(inp.t * 2.4) * 0.028 * idleFactor + wadeArmFlare + stopFlare;
+    const runElbow = lerp(-0.42, -1.12, this.runBlend);
+    const sLag = Math.sin(this.walkPhase - 0.55);
 
     let arm0x = lerp(s0 * armAmp, lerp(-1.9, -1.55, rise), this.airBlend);
     let arm0z = lerp(-idleArmZ, -0.52, this.airBlend);
-    let elbow0x = lerp(lerp(-0.18, runElbow - Math.max(0, -s0) * 0.25, this.moveBlend), -0.45, this.airBlend);
+    let elbow0x = lerp(lerp(-0.18, runElbow - Math.max(0, -sLag) * 0.34, this.moveBlend), -0.45, this.airBlend);
 
     let arm1x: number;
     let arm1z: number;
     let elbow1x: number;
     if (inp.hasTool && !climbing && !gliding) {
       arm1x = lerp(-0.42 + s0 * 0.22 * this.moveBlend, -1.35, this.airBlend);
-      arm1z = lerp(0.2 + Math.sin(inp.t * 2.4) * 0.02 * idleFactor, 0.48, this.airBlend);
+      arm1z = lerp(0.2 + Math.sin(inp.t * 2.4) * 0.022 * idleFactor + wadeArmFlare * 0.5, 0.48, this.airBlend);
       elbow1x = lerp(-0.45 - this.runBlend * 0.25, -0.5, this.airBlend);
     } else {
       arm1x = lerp(-s0 * armAmp, lerp(-1.9, -1.55, rise), this.airBlend);
       arm1z = lerp(idleArmZ, 0.52, this.airBlend);
-      elbow1x = lerp(lerp(-0.18, runElbow - Math.max(0, s0) * 0.25, this.moveBlend), -0.45, this.airBlend);
+      elbow1x = lerp(lerp(-0.18, runElbow - Math.max(0, sLag) * 0.34, this.moveBlend), -0.45, this.airBlend);
     }
 
     // Kletter-Arme: abwechselnd hoch nach der nächsten Felskante greifen
@@ -1023,6 +1112,7 @@ export class HeroAnimator {
     }
 
     // 9. Transformationen anwenden
+    body.position.x = bodyX;
     body.position.y = bodyY;
     body.rotation.y = bodyRotY;
     body.rotation.z = bodyRoll;
@@ -1123,6 +1213,18 @@ export class HeroAnimator {
       }
       r.mesh.scale.setScalar(0.5 + easeOut(u) * r.maxScale);
       r.mat.opacity = (1 - u) * 0.7;
+    }
+
+    for (const fp of this.footprints) {
+      if (fp.life <= 0) continue;
+      fp.life -= dt;
+      if (fp.life <= 0) {
+        fp.mesh.visible = false;
+        continue;
+      }
+      if (fp.life < 3.5) {
+        fp.mat.opacity = (fp.life / 3.5) * 0.38;
+      }
     }
 
     for (const s of this.slashes) {

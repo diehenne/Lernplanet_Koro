@@ -42,7 +42,12 @@ export type ModelKey =
   | 'fountain_botw'
   | 'cactus_botw'
   | 'swamp_tree'
-  | 'bow_botw';
+  | 'bow_botw'
+  | 'area_english'
+  | 'area_german'
+  | 'area_general'
+  | 'area_sudoku'
+  | 'area_puzzle';
 
 export const AVATAR_MODEL: Record<string, ModelKey> = {
   '🦊': 'hero_fox',
@@ -79,6 +84,11 @@ const CORE_MODELS: ModelKey[] = [
   'cactus_botw',
   'swamp_tree',
   'bow_botw',
+  'area_english',
+  'area_german',
+  'area_general',
+  'area_sudoku',
+  'area_puzzle',
 ];
 
 const cache: Partial<Record<ModelKey, THREE.Group>> = {};

@@ -17,6 +17,7 @@ export interface CampfireSpec {
   save: () => void;
   onChange: () => void;
   onClose: () => void;
+  onTime?: (mode: 'day' | 'golden' | 'night') => void;
 }
 
 const CAMPFIRE_KINDS: RiddleKind[] = [...RIDDLE_KINDS, ...ENGLISH_KINDS, 'german', 'general', 'puzzle'];
@@ -73,9 +74,21 @@ export function openCampfire(spec: CampfireSpec): void {
       <p class="task-big">${prompt}${enText ? ' <button class="alt say" id="say">🔊</button>' : ''}</p>
       <div class="choices">${options.map((o, i) => `<button data-i="${i}">${o}</button>`).join('')}</div>
       <p class="hint" id="hint">&nbsp;</p>
+      ${spec.onTime ? `<div class="time-row">
+        <button class="alt" data-time="day">☀️ Tag</button>
+        <button class="alt" data-time="golden">🌅 Abendrot</button>
+        <button class="alt" data-time="night">🌙 Nacht</button>
+      </div>` : ''}
       <div><button class="alt" id="close">${de.campfire.leave}</button></div></div>`;
 
     document.getElementById('close')!.addEventListener('click', close);
+    spec.root.querySelectorAll<HTMLButtonElement>('[data-time]').forEach((b) =>
+      b.addEventListener('click', () => {
+        sfx('equip');
+        spec.onTime?.(b.dataset.time as 'day' | 'golden' | 'night');
+        close();
+      }),
+    );
     document.getElementById('say')?.addEventListener('click', () => speakEnglish(enText!));
     if (mathTask) void speak(de.calcQ(mathTask.a, mathTask.op, mathTask.b));
 

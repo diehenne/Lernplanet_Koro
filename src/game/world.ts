@@ -25,7 +25,7 @@ import { Grass } from './grass';
 import { buildInterior, type Interior, type Obstacle } from './interior';
 import { HeroAnimator, type SurfaceKind } from './heroAnim';
 import { botwTime, botwNight, applyTerrainBotwShader } from './botwShader';
-import { ensureAvatarModel, onModelsReady, preloadModels } from './models';
+import { cloneSimpleModel, ensureAvatarModel, onModelsReady, preloadModels, swapGroupContent, type ModelKey } from './models';
 import { PONDS, WaterSystem, waterSurfaceAt } from './water';
 import { WildlifeAndHorizon } from './wildlife';
 import { WeatherAndLife } from './weather';
@@ -37,6 +37,8 @@ export type ActionKind = 'place' | 'open' | 'talk' | 'fire' | 'ignite' | 'sword'
 export interface Ctx {
   action: ActionKind;
   pickup: boolean;
+  canGlide?: boolean;
+  aiming?: boolean;
 }
 
 interface Theme {
@@ -175,6 +177,13 @@ interface TargetBalloon {
   color: number;
   respawn: number;
 }
+interface CuttableBush {
+  obj: THREE.Object3D;
+  x: number;
+  z: number;
+  scale: number;
+  respawn: number;
+}
 interface HouseDef {
   key: string;
   x: number;
@@ -244,7 +253,9 @@ export class World {
   private stations: Station[] = [];
   private rings: THREE.Mesh[] = [];
   private dog: THREE.Group | null = null;
+  private builder: THREE.Group | null = null;
   private koroks: THREE.Group[] = [];
+  private bushes: CuttableBush[] = [];
   private houses: HouseDef[] = [];
   private chests: ChestDef[] = [];
   private spots: Spot[] = [];
@@ -258,6 +269,10 @@ export class World {
   private fountainJets: THREE.Mesh[] = [];
   private nightLights: THREE.PointLight[] = [];
   private nightAmount = 0;
+  private dayOffset = 0;
+  private prevSpeed = 0;
+  private accelForward = 0;
+  private pupPhase = 0;
   private regrow: Regrow[] = [];
   private gy = 0;
   private camYaw = 0;
@@ -727,7 +742,9 @@ export class World {
     this.buildNorthStrip();
     this.buildAreas();
     this.addStationRing(WALL_STATION);
-    this.addDecor(createBuilder(), WALL_STATION.x - 1.7, WALL_STATION.z - 1.0, 1.3, 0.7, 99, 'solid', 0.5);
+    const bld = createBuilder();
+    this.builder = bld;
+    this.addDecor(bld, WALL_STATION.x - 1.7, WALL_STATION.z - 1.0, 1.3, 0.7, 99, 'solid', 0.5);
     this.addDecor(createConstructionSite(), WALL_STATION.x - 10, WALL_STATION.z - 2, 1.5, 4.2, 99, 'solid', Math.PI / 2);
   }
 
@@ -755,9 +772,13 @@ export class World {
       }
       const am = a + Math.PI / N;
       for (let k = 0; k < 4; k++) {
-        const f = k % 3 === 2 ? createBush() : createFlower();
+        const isBush = k % 3 === 2;
+        const f = isBush ? createBush() : createFlower();
         const rr = R - 0.3 + (rng() - 0.5) * 0.9, aa = am + (rng() - 0.5) * 0.3;
-        this.addDecor(f, Math.cos(aa) * rr, Math.sin(aa) * rr, 0.7 + rng() * 0.5, 0, 99, undefined, rng() * 6);
+        const bx = Math.cos(aa) * rr, bz = Math.sin(aa) * rr;
+        const sc = 0.7 + rng() * 0.5;
+        this.addDecor(f, bx, bz, sc, 0, 99, undefined, rng() * 6);
+        if (isBush) this.bushes.push({ obj: f, x: bx, z: bz, scale: sc, respawn: 0 });
       }
     }
   }
@@ -1162,6 +1183,17 @@ export class World {
         flashT: 0, telegraph: 0, lungeT: 0, lungeDx: 0, lungeDz: 0, lungeCd: 0,
       });
     }
+
+    // Schneidbare Wiesen-Büsche (lassen beim Mähen Laub & gelegentlich eine Bonus-Münze fallen!)
+    const bushCount = op === 'mul' ? 4 : 9;
+    for (let i = 0; i < bushCount; i++) {
+      const p = rnd();
+      if (!free(p, 0, 0.6)) continue;
+      const b = createBush();
+      const sc = 0.85 + rng() * 0.55;
+      this.addDecor(b, p.x, p.z, sc, 0, 99, undefined, rng() * 6);
+      this.bushes.push({ obj: b, x: p.x, z: p.z, scale: sc, respawn: 0 });
+    }
   }
 
   /** Weltportal: Monumentales antikes Runen-Portal (Blender-GLB) mit rotierendem Portal-Ring. */
@@ -1245,9 +1277,28 @@ export class World {
     return new THREE.MeshStandardMaterial({ map: tex, roughness: 0.6 });
   }
 
-  /** Wahrzeichen jeder Lernstelle, passend zum Fachgebiet. */
+  /** Wahrzeichen jeder Lernstelle: hochwertige Blender-GLBs (mit prozeduralem Fallback). */
   private areaLandmark(kind: string, i: number): THREE.Group {
+    const keyMap: Record<string, ModelKey> = {
+      english: 'area_english',
+      german: 'area_german',
+      general: 'area_general',
+      sudoku: 'area_sudoku',
+      puzzle: 'area_puzzle',
+    };
     const m = new THREE.Group();
+    const key = keyMap[kind];
+    if (key) {
+      const glb = cloneSimpleModel(key, 1.0);
+      if (glb) {
+        m.add(glb);
+        return m;
+      }
+      onModelsReady(() => {
+        const mdl = cloneSimpleModel(key, 1.0);
+        if (mdl) swapGroupContent(m, mdl);
+      });
+    }
     if (kind === 'english') {
       const red = toon(0xd62828), dark = toon(0x333333), glass = toon(0xbfe6ff);
       const body = new THREE.Mesh(new THREE.BoxGeometry(1.1, 2.4, 1.1), red);
@@ -1751,6 +1802,37 @@ export class World {
     sfx('celebrate');
   }
 
+  /** Setzt die Tageszeit sanft auf Tag, Goldene Stunde oder Sternennacht (z. B. am Lagerfeuer). */
+  setTimeOfDay(mode: 'day' | 'golden' | 'night'): void {
+    const base = (this.t * (Math.PI * 2 / 420)) + 0.72;
+    const targetPhase = mode === 'day' ? 1.25 : mode === 'golden' ? Math.PI - 0.12 : -Math.PI * 0.5;
+    this.dayOffset = targetPhase - base;
+  }
+
+  /** Schneidet nahe Büsche mit Schwert oder Axt — Laub fliegt & manchmal ploppt 1 Bonus-Rubin heraus! */
+  private cutBushes(range: number): boolean {
+    if (this.inside) return false;
+    const p = this.hero.position;
+    let cutAny = false;
+    for (const b of this.bushes) {
+      if (b.respawn > 0 || !b.obj.visible) continue;
+      if (Math.hypot(b.x - p.x, b.z - p.z) > range) continue;
+      cutAny = true;
+      b.respawn = 45;
+      b.obj.visible = false;
+      const by = heightAt(b.x, b.z);
+      this.anim.spawnCanopyLeaves(b.x, by - 2.1, b.z, false, 10);
+      if (Math.random() < 0.35) {
+        earn(this.profile, 1);
+        sfx('coin');
+        this.anim.spawnSparks(b.x, by + 0.35, b.z, 0xffe46b, 10);
+        this.notice(`🌿 +1 Rubin gefunden!`);
+        this.onChange();
+      }
+    }
+    return cutAny;
+  }
+
   private action(): void {
     if (this.placing) {
       const p = this.placing;
@@ -1795,6 +1877,7 @@ export class World {
       this.vx += Math.sin(this.hero.rotation.y) * lunge;
       this.vz += Math.cos(this.hero.rotation.y) * lunge;
       this.hitEnemies(comboStep);
+      this.cutBushes(comboStep === 2 ? 3.4 : 2.6);
     } else if (tool === 'axe') {
       sfx('swing');
       this.chop();
@@ -1935,7 +2018,10 @@ export class World {
       const d = Math.hypot(o.x - p.x, o.z - p.z) - o.r;
       if (d < bd) { bd = d; best = o; }
     }
-    if (!best?.obj) return this.notice(de.notice.noTree);
+    if (!best?.obj) {
+      if (this.cutBushes(2.6)) { sfx('chop'); return; }
+      return this.notice(de.notice.noTree);
+    }
 
     // Richtung vom Helden weg (für realistisches Wackeln & Umfallen!)
     const dx = best.x - p.x, dz = best.z - p.z;
@@ -2273,6 +2359,8 @@ export class World {
         }
 
         const actualSpd = Math.hypot(this.vx, this.vz);
+        this.accelForward = rawDt > 1e-4 ? (actualSpd - this.prevSpeed) / rawDt : 0;
+        this.prevSpeed = actualSpd;
         if (actualSpd > 0.28) {
           moving = true;
           speedRatio = Math.min(1.25, actualSpd / (run ? RUN : WALK));
@@ -2741,6 +2829,8 @@ export class World {
       surface: this.surface,
       lookAtYaw: look.yaw,
       lookAtPitch: look.pitch,
+      accelForward: this.accelForward,
+      groundDist: Math.max(0, hero.position.y - this.gy),
     });
     // Hündchen umkreist die Hauptfigur nur, solange diese läuft, und läuft immer vorwärts
     const hv = Math.hypot(hero.position.x - this.heroPrev.x, hero.position.z - this.heroPrev.z) / Math.max(dt, 1e-3);
@@ -2769,34 +2859,68 @@ export class World {
       d = Math.atan2(Math.sin(d), Math.cos(d));
       this.companion.rotation.y += d * Math.min(1, dt * 12);
     }
-    const pupMoving = speed > 0.3;
-    const pupBounce = pupMoving ? Math.abs(Math.sin(this.t * 14)) * 0.11 : 0;
+    const pupMoving = speed > 0.25;
+    if (pupMoving) this.pupPhase += dt * (9.5 + Math.min(8, speed * 1.4));
+    const pupGallop = Math.sin(this.pupPhase);
+    const pupBounce = pupMoving ? Math.abs(pupGallop) * (0.08 + Math.min(0.08, speed * 0.012)) : Math.sin(this.t * 2.8) * 0.012;
     this.companion.position.y = heightAt(this.companion.position.x, this.companion.position.z) + pupBounce;
-    this.companion.rotation.x = pupMoving ? Math.sin(this.t * 14) * 0.08 : 0;
-    const run = pupMoving ? Math.sin(this.t * 14) * 0.78 : 0;
-    this.companion.userData.legs.forEach((l: THREE.Object3D, i: number) => (l.rotation.x = i === 0 || i === 3 ? run : -run));
-    this.companion.userData.tail.rotation.y = Math.sin(this.t * (pupMoving ? 14 : 4)) * (pupMoving ? 0.55 : 0.3);
-    this.companion.userData.head.rotation.z = Math.sin(this.t * (pupMoving ? 7 : 1.8)) * (pupMoving ? 0.07 : 0.05);
+    // Natürlicher 4-Bein-Hundegalopp (Vorder- & Hinterbeine phasenverschoben) + fröhliches Kopf-Schieflegen im Stand!
+    this.companion.rotation.x = pupMoving ? Math.cos(this.pupPhase) * 0.14 : -0.04;
+    const fLeg = pupMoving ? Math.sin(this.pupPhase) * 0.85 : 0;
+    const bLeg = pupMoving ? Math.sin(this.pupPhase + 2.2) * 0.85 : 0;
+    this.companion.userData.legs.forEach((l: THREE.Object3D, i: number) => {
+      if (i === 0) l.rotation.x = fLeg;
+      else if (i === 1) l.rotation.x = -fLeg * 0.72;
+      else if (i === 2) l.rotation.x = bLeg;
+      else l.rotation.x = -bLeg * 0.72;
+    });
+    this.companion.userData.tail.rotation.y = Math.sin(this.t * (pupMoving ? 15 : 6.5)) * (pupMoving ? 0.62 : 0.42);
+    this.companion.userData.head.rotation.z = pupMoving
+      ? Math.sin(this.pupPhase * 0.5) * 0.06
+      : Math.sin(this.t * 1.3) * 0.16;
+    this.companion.userData.head.rotation.x = pupMoving ? -0.08 : Math.sin(this.t * 2.2) * 0.05;
+
+    // Lebendiger Bello & Bauarbeiter (Atmen, freudiges Wedeln & Nicken in Heldennähe!)
     if (this.dog) {
-      this.dog.userData.tail.rotation.y = Math.sin(this.t * 6) * 0.35;
-      this.dog.userData.head.rotation.z = Math.sin(this.t * 1.3) * 0.08;
+      const dd = Math.hypot(this.dog.position.x - hero.position.x, this.dog.position.z - hero.position.z);
+      const excited = dd < 6 ? 1 : 0;
+      this.dog.userData.tail.rotation.y = Math.sin(this.t * (excited ? 13 : 5.5)) * (excited ? 0.58 : 0.32);
+      this.dog.userData.head.rotation.z = Math.sin(this.t * (excited ? 3.2 : 1.3)) * (excited ? 0.14 : 0.08);
+      this.dog.position.y = heightAt(this.dog.position.x, this.dog.position.z) + (excited ? Math.abs(Math.sin(this.t * 6)) * 0.06 : 0);
+    }
+    if (this.builder) {
+      const db = Math.hypot(this.builder.position.x - hero.position.x, this.builder.position.z - hero.position.z);
+      this.builder.rotation.z = Math.sin(this.t * (db < 6 ? 4.2 : 1.6)) * (db < 6 ? 0.06 : 0.025);
     }
 
-    // Lebendige Koroks: drehen ihr Blatt & hüpfen freudig, wenn der Held in der Nähe ist!
+    // Lebendige Koroks: drehen sich sanft zum Helden um & hüpfen freudig bei Annäherung!
     this.koroks.forEach((k, i) => {
       if (!k.visible) return;
       k.userData.leaf.rotation.y += dt * (2.6 + (i % 3));
       const dk = Math.hypot(k.position.x - hero.position.x, k.position.z - hero.position.z);
       const baseH = heightAt(k.position.x, k.position.z);
-      if (dk < 4.8 && !this.inside) {
-        const hop = Math.abs(Math.sin(this.t * 6.5 + i)) * 0.14 * (1 - dk / 4.8);
+      if (dk < 5.2 && !this.inside) {
+        const hop = Math.abs(Math.sin(this.t * 6.5 + i)) * 0.14 * (1 - dk / 5.2);
         k.position.y = baseH + hop;
-        k.userData.head.rotation.z = Math.sin(this.t * 6 + i) * 0.14;
+        k.userData.head.rotation.z = Math.sin(this.t * 6 + i) * 0.15;
+        const want = Math.atan2(hero.position.x - k.position.x, hero.position.z - k.position.z);
+        let d = want - k.rotation.y;
+        d = Math.atan2(Math.sin(d), Math.cos(d));
+        k.rotation.y += d * Math.min(1, dt * 4.5);
       } else if (this.frameNo % 3 === 0) {
         k.position.y = baseH;
         k.userData.head.rotation.z = Math.sin(this.t * 2 + i) * 0.08;
       }
     });
+    // Geschnittene Büsche wachsen nach 45s sanft wieder nach!
+    for (const b of this.bushes) {
+      if (b.respawn <= 0) continue;
+      b.respawn -= dt;
+      if (b.respawn <= 0) {
+        b.obj.visible = true;
+        b.obj.scale.setScalar(b.scale);
+      }
+    }
     // Marktplatz-Brunnen-Wasserstrahlen sanft schimmern lassen
     for (let i = 0; i < this.fountainJets.length; i++) {
       const jet = this.fountainJets[i];
@@ -3048,8 +3172,8 @@ export class World {
         o.obj.rotation.x = wx;
       }
     }
-    // Voller, märchenhafter Tag-/Goldene-Stunde-/Sternennacht-Zyklus (7 Minuten; startet am strahlenden Nachmittag!)
-    const dayPhase = (this.t * (Math.PI * 2 / 420)) + 0.72;
+    // Voller, märchenhafter Tag-/Goldene-Stunde-/Sternennacht-Zyklus (7 Minuten; am Lagerfeuer direkt wählbar!)
+    const dayPhase = (this.t * (Math.PI * 2 / 420)) + 0.72 + this.dayOffset;
     const rawSun = Math.sin(dayPhase); // +1 = Mittag, 0 = Horizont, -1 = Mitternacht
     const sunHeight = Math.max(0, rawSun);
     const night = smooth(-0.08, -0.48, rawSun); // 0 = Tag, 1 = Sternennacht
@@ -3172,10 +3296,12 @@ export class World {
     else if (this.profile.tool === 'axe' && this.woodNear()) action = 'ignite';
     else if (this.profile.tool) action = this.profile.tool as ActionKind;
     const pickup = !!this.placing || !!this.builtNear();
-    const key = `${action}|${pickup}`;
+    const canGlide = !this.inside && this.air && !this.climbing && !this.gliding && this.hero.position.y > this.gy + 0.9;
+    const aiming = !this.inside && this.profile.tool === 'bow' && !this.climbing && !this.gliding;
+    const key = `${action}|${pickup}|${canGlide}|${aiming}`;
     if (key !== this.lastCtx) {
       this.lastCtx = key;
-      this.onContext({ action, pickup });
+      this.onContext({ action, pickup, canGlide, aiming });
     }
   }
 }
