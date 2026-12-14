@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { PLATEAU, heightAt, landmarksOf, villageOf } from './layout';
+import { AREAS, PLATEAU, POND_BASINS, heightAt, landmarksOf, villageOf } from './layout';
 import { RIDDLE_KINDS, STORIES, makeRiddle } from './riddles';
 import { OPS } from './types';
 
@@ -32,6 +32,20 @@ describe('Gelände', () => {
     }
   });
   it('Innenräume sind eben', () => expect(heightAt(1000, 3)).toBe(0));
+  it('Teiche liegen in Mulden und die Wildnis hat echte Hügel', () => {
+    for (const p of POND_BASINS) {
+      const center = heightAt(p.x, p.z);
+      const rim = (heightAt(p.x + p.rx * 1.4, p.z) + heightAt(p.x - p.rx * 1.4, p.z)) / 2;
+      expect(center).toBeLessThan(rim - 0.18);
+    }
+    for (const ar of AREAS) {
+      expect(Math.abs(heightAt(ar.center.x, ar.center.z))).toBeLessThan(0.15);
+    }
+    // Wildnis zwischen den Lernbereichen ist nicht mehr bretteben
+    let maxWild = 0;
+    for (let x = -110; x <= 110; x += 15) maxWild = Math.max(maxWild, Math.abs(heightAt(x, -95)));
+    expect(maxWild).toBeGreaterThan(1.0);
+  });
 });
 
 import { COINS, addCoins, balance, canExchange, coinBreakdown, earn, spendCoins } from './money';

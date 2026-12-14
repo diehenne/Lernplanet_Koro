@@ -1,0 +1,326 @@
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { applyBotwToon } from './botwShader';
+import {
+  barkNormal, barkTexture,
+  fabricNormal, fabricTexture,
+  furNormal,
+  leatherNormal, leatherTexture,
+  plankNormal, plankTexture,
+  plasterNormal, plasterTexture,
+  rockNormal, rockTexture,
+  roofNormal, roofTexture,
+} from './textures';
+
+export type ModelKey =
+  | 'hero_fox'
+  | 'hero_bear'
+  | 'hero_rabbit'
+  | 'hero_frog'
+  | 'hero_owl'
+  | 'hero_penguin'
+  | 'puppy'
+  | 'korok'
+  | 'slime'
+  | 'house_botw'
+  | 'tree_ghibli'
+  | 'tree_pine'
+  | 'stall_botw'
+  | 'chest_botw'
+  | 'rock_botw'
+  | 'campfire_botw'
+  | 'lantern_botw'
+  | 'signpost_botw'
+  | 'ruin_arch'
+  | 'bridge_wood'
+  | 'tower_lookout'
+  | 'stump_botw'
+  | 'log_botw'
+  | 'glider_leaf';
+
+export const AVATAR_MODEL: Record<string, ModelKey> = {
+  '🦊': 'hero_fox',
+  '🐻': 'hero_bear',
+  '🐰': 'hero_rabbit',
+  '🐸': 'hero_frog',
+  '🦉': 'hero_owl',
+  '🐧': 'hero_penguin',
+};
+
+const CORE_MODELS: ModelKey[] = [
+  'hero_fox',
+  'puppy',
+  'korok',
+  'slime',
+  'house_botw',
+  'tree_ghibli',
+  'tree_pine',
+  'stall_botw',
+  'chest_botw',
+  'rock_botw',
+  'campfire_botw',
+  'lantern_botw',
+  'signpost_botw',
+  'ruin_arch',
+  'bridge_wood',
+  'tower_lookout',
+  'stump_botw',
+  'log_botw',
+  'glider_leaf',
+];
+
+const cache: Partial<Record<ModelKey, THREE.Group>> = {};
+const inflight: Partial<Record<ModelKey, Promise<THREE.Group | null>>> = {};
+const listeners: Array<() => void> = [];
+let corePromise: Promise<void> | null = null;
+let coreLoaded = false;
+
+const WHITE = new THREE.Color(0xffffff);
+
+/** Bindet echte 512px-Photogrammetrie-Albedo- & Normal-Maps anhand des semantischen Blender-Materialnamens. */
+function attachSemanticPbr(mat: THREE.MeshStandardMaterial, name: string): void {
+  const n = name.toLowerCase();
+  if (n.startsWith('fur_')) {
+    mat.normalMap = furNormal();
+    mat.normalScale.set(0.55, 0.55);
+  } else if (n.startsWith('fabric_') || n === 'slot_tunic') {
+    mat.map = fabricTexture();
+    mat.normalMap = fabricNormal();
+    mat.normalScale.set(0.65, 0.65);
+  } else if (n.startsWith('leather_')) {
+    mat.map = leatherTexture();
+    mat.normalMap = leatherNormal();
+    mat.normalScale.set(0.75, 0.75);
+    mat.color.lerp(WHITE, 0.55);
+  } else if (n.startsWith('bark_')) {
+    mat.map = barkTexture();
+    mat.normalMap = barkNormal();
+    mat.normalScale.set(1.25, 1.25);
+    mat.color.lerp(WHITE, 0.78);
+  } else if (n.startsWith('wood_')) {
+    mat.map = plankTexture();
+    mat.normalMap = plankNormal();
+    mat.normalScale.set(0.72, 0.72);
+    mat.color.lerp(WHITE, 0.65);
+  } else if (n.startsWith('plaster_')) {
+    mat.map = plasterTexture();
+    mat.normalMap = plasterNormal();
+    mat.normalScale.set(0.62, 0.62);
+    mat.color.lerp(WHITE, 0.82);
+  } else if (n.startsWith('roof_')) {
+    mat.map = roofTexture();
+    mat.normalMap = roofNormal();
+    mat.normalScale.set(0.95, 0.95);
+    mat.color.lerp(WHITE, 0.76);
+  } else if (n.startsWith('rock_')) {
+    mat.map = rockTexture();
+    mat.normalMap = rockNormal();
+    mat.normalScale.set(0.95, 0.95);
+    mat.color.lerp(WHITE, 0.72);
+  } else if (n.startsWith('moss_')) {
+    mat.normalMap = rockNormal();
+    mat.normalScale.set(0.75, 0.75);
+    mat.roughness = 0.92;
+  }
+}
+
+/** Veredelt ein geladenes GLB mit BotW-PBR-Shading, semantischen Normal-Maps & Schatten. */
+function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
+  const isHero = key.startsWith('hero_');
+  root.traverse((obj) => {
+    const m = obj as THREE.Mesh;
+    if (!m.isMesh) return;
+    m.userData.sharedAsset = true;
+
+    const mats = Array.isArray(m.material) ? m.material : [m.material];
+    const upgraded = mats.map((orig) => {
+      if (!(orig instanceof THREE.MeshStandardMaterial)) return orig;
+      const name = orig.name || '';
+      const isFoliage = name.includes('ghibli_leaves') || m.name.includes('ghibli_foliage');
+      const isEmissive = name.includes('glass') || name.includes('eye_shine') || name.includes('slime_core') || name.includes('potion_');
+      const isEye = name.includes('eye_');
+      const isSlimeGel = name.includes('slime_gel');
+
+      if (m.geometry.attributes.color) {
+        orig.vertexColors = true;
+      }
+
+      if (isFoliage) {
+        orig.alphaTest = 0.42;
+        orig.transparent = false;
+        orig.side = THREE.DoubleSide;
+        orig.depthWrite = true;
+        orig.roughness = 0.88;
+        orig.metalness = 0;
+        applyBotwToon(orig, { foliage: true, stylize: 0.34, rim: 0.22 });
+        m.castShadow = true;
+        m.receiveShadow = true;
+      } else if (isSlimeGel) {
+        orig.roughness = 0.10;
+        orig.metalness = 0.05;
+        orig.transparent = true;
+        orig.opacity = 0.84;
+        applyBotwToon(orig, { stylize: 0.22, rim: 0.38 });
+        m.castShadow = true;
+        m.receiveShadow = true;
+      } else if (isEmissive) {
+        m.castShadow = false;
+        m.receiveShadow = false;
+      } else if (isEye) {
+        orig.roughness = 0.14;
+        m.castShadow = false;
+        m.receiveShadow = false;
+      } else {
+        attachSemanticPbr(orig, name);
+        orig.roughness = Math.max(0.28, orig.roughness);
+        applyBotwToon(orig, { stylize: isHero ? 0.26 : 0.28, rim: isHero ? 0.18 : 0.14 });
+        m.castShadow = true;
+        m.receiveShadow = true;
+      }
+
+      if (name === 'slot_tunic' || m.name.startsWith('slot_tunic')) {
+        m.userData.slot = 'tunic';
+      }
+
+      orig.needsUpdate = true;
+      return orig;
+    });
+
+    m.material = Array.isArray(m.material) ? upgraded : upgraded[0];
+  });
+}
+
+function baseUrl(): string {
+  const base = import.meta.env.BASE_URL ?? './';
+  return base.endsWith('/') ? base : base + '/';
+}
+
+const loader = new GLTFLoader();
+
+/** Lädt ein einzelnes GLB-Modell bei Bedarf und legt es im Cache ab. */
+export function loadModel(key: ModelKey): Promise<THREE.Group | null> {
+  if (cache[key]) return Promise.resolve(cache[key]!);
+  if (inflight[key]) return inflight[key]!;
+  if ((typeof __SINGLE__ !== 'undefined' && __SINGLE__) || typeof window === 'undefined') {
+    return Promise.resolve(null);
+  }
+  const url = `${baseUrl()}models/${key}.glb`;
+  inflight[key] = loader
+    .loadAsync(url)
+    .then((gltf) => {
+      stylizeTemplate(key, gltf.scene);
+      cache[key] = gltf.scene;
+      return gltf.scene;
+    })
+    .catch((err) => {
+      console.warn(`[models] Konnte ${url} nicht laden, nutze Fallback:`, err);
+      return null;
+    });
+  return inflight[key]!;
+}
+
+/** Lädt alle Kern-Weltmodelle parallel im Hintergrund (GitHub-Pages-sicher über BASE_URL). */
+export function preloadModels(): Promise<void> {
+  if (corePromise) return corePromise;
+  if ((typeof __SINGLE__ !== 'undefined' && __SINGLE__) || typeof window === 'undefined') {
+    coreLoaded = true;
+    corePromise = Promise.resolve();
+    return corePromise;
+  }
+
+  corePromise = Promise.all(CORE_MODELS.map((k) => loadModel(k))).then(() => {
+    coreLoaded = true;
+    for (const cb of listeners.splice(0)) cb();
+  });
+  return corePromise;
+}
+
+/** Lädt das passende Tier-Held-Modell für ein gewähltes Avatar-Emoji (falls nicht schon im Cache). */
+export function ensureAvatarModel(avatar: string): Promise<THREE.Group | null> {
+  const key = AVATAR_MODEL[avatar];
+  return key ? loadModel(key) : Promise.resolve(null);
+}
+
+export function onModelsReady(cb: () => void): void {
+  if (coreLoaded) cb();
+  else listeners.push(cb);
+}
+
+export function getModel(key: ModelKey): THREE.Group | null {
+  return cache[key] ?? null;
+}
+
+export function cloneSimpleModel(key: ModelKey, scale = 1): THREE.Group | null {
+  const tpl = cache[key];
+  if (!tpl) return null;
+  const g = tpl.clone(true);
+  if (scale !== 1) g.scale.setScalar(scale);
+  return g;
+}
+
+export function cloneHouseModel(): THREE.Group | null {
+  return cloneSimpleModel('house_botw', 1.04);
+}
+
+export function cloneTreeModel(snow = false): THREE.Group | null {
+  return snow ? cloneSimpleModel('tree_pine', 1.05) : cloneSimpleModel('tree_ghibli', 1.04);
+}
+
+export function cloneRockModel(color?: number): THREE.Group | null {
+  const tpl = cache.rock_botw;
+  if (!tpl) return null;
+  const g = tpl.clone(true);
+  if (color !== undefined) {
+    g.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.name === 'rock_main') {
+        const mat = (m.material as THREE.MeshStandardMaterial).clone();
+        mat.color.setHex(color);
+        applyBotwToon(mat, { stylize: 0.28, rim: 0.14 });
+        m.material = mat;
+        m.userData.sharedAsset = false;
+      } else if (m.name === 'rock_moss_cap' && color === 0xd9a35a) {
+        // In der Wüste kein grünes Moos auf Sandsteinfelsen
+        m.visible = false;
+      }
+    });
+  }
+  return g;
+}
+
+export function cloneKorokModel(variant = 0): THREE.Group | null {
+  const tpl = cache.korok;
+  if (!tpl) return null;
+  const g = tpl.clone(true);
+  const leafPalette = [0x4c9e3e, 0x7cb038, 0xc8842e, 0x4ca478];
+  const maskHex = leafPalette[variant % leafPalette.length];
+  g.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (m.name === 'korok_mask' || m.name.startsWith('korok_top_leaf')) {
+      const mat = (m.material as THREE.MeshStandardMaterial).clone();
+      mat.color.setHex(maskHex);
+      applyBotwToon(mat, { stylize: 0.28, rim: 0.16 });
+      m.material = mat;
+      m.userData.sharedAsset = false;
+    }
+  });
+  return g;
+}
+
+/**
+ * Ersetzt die Kinder einer bestehenden Platzhalter-Gruppe nahtlos durch ein frisch geladenes GLB-Modell.
+ */
+export function swapGroupContent(target: THREE.Group, replacement: THREE.Object3D): void {
+  for (const child of [...target.children]) {
+    target.remove(child);
+    child.traverse((c) => {
+      if (c instanceof THREE.Mesh && !c.userData.sharedAsset) {
+        c.geometry.dispose();
+        (Array.isArray(c.material) ? c.material : [c.material]).forEach((mat) => mat.dispose());
+      }
+    });
+  }
+  target.add(replacement);
+}

@@ -8,7 +8,15 @@ import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 
 export type Quality = 'low' | 'med' | 'high';
 
-// Farbkorrektur: warme Lichter, kühle Schatten, etwas mehr Sättigung, weiche Vignette.
+/** Erkennt iPads (auch Desktop-UA mit Touch), Android-Tablets und Smartphones zuverlässig. */
+export function isMobileOrTablet(): boolean {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') return false;
+  const coarse = window.matchMedia?.('(pointer: coarse)').matches ?? false;
+  const touch = (navigator.maxTouchPoints ?? 0) > 1;
+  return coarse || touch;
+}
+
+// Natürliche BotW-Farbkorrektur: sonnige Lichter, klare kühle Tiefen, dezente Vignette.
 const GradeShader = {
   uniforms: { tDiffuse: { value: null as THREE.Texture | null } },
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
@@ -17,10 +25,10 @@ const GradeShader = {
     void main(){
       vec4 c = texture2D(tDiffuse, vUv);
       float l = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
-      c.rgb = mix(vec3(l), c.rgb, 1.18);
-      c.rgb *= mix(vec3(0.94, 0.98, 1.06), vec3(1.06, 1.02, 0.94), smoothstep(0.1, 0.9, l));
+      c.rgb = mix(vec3(l), c.rgb, 1.12);
+      c.rgb *= mix(vec3(0.95, 0.99, 1.05), vec3(1.05, 1.02, 0.95), smoothstep(0.12, 0.88, l));
       float d = distance(vUv, vec2(0.5));
-      c.rgb *= 1.0 - smoothstep(0.45, 0.95, d) * 0.28;
+      c.rgb *= 1.0 - smoothstep(0.52, 0.98, d) * 0.18;
       gl_FragColor = c;
     }`,
 };
@@ -29,16 +37,27 @@ export class PostFX {
   private composer: EffectComposer;
   private ao: GTAOPass;
   private bloom: UnrealBloomPass;
+  readonly mobile: boolean;
   quality: Quality;
+  onQualityChange: (q: Quality, mobile: boolean) => void = () => {};
   private slow = 0;
-  private fast = 0;
   private ratio: number;
 
-  constructor(private renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.PerspectiveCamera) {
+  constructor(
+    private renderer: THREE.WebGLRenderer,
+    private scene: THREE.Scene,
+    private camera: THREE.PerspectiveCamera,
+  ) {
+    this.mobile = isMobileOrTablet();
     const saved = localStorage.getItem('koro.quality2') as Quality | null;
     this.quality = saved === 'low' || saved === 'med' || saved === 'high' ? saved : 'med';
-    this.ratio = Math.min(devicePixelRatio, 2);
-    const target = new THREE.WebGLRenderTarget(1, 1, { type: THREE.HalfFloatType, samples: 4 });
+    // Auf Retina-Tablets DPR auf 1.5 begrenzen -> über 40% weniger Pixel bei knackscharfem Bild!
+    this.ratio = Math.min(devicePixelRatio, this.mobile ? 1.5 : 2);
+
+    const target = new THREE.WebGLRenderTarget(1, 1, {
+      type: this.mobile ? THREE.UnsignedByteType : THREE.HalfFloatType,
+      samples: this.mobile ? 0 : 4,
+    });
     this.composer = new EffectComposer(renderer, target);
     this.composer.addPass(new RenderPass(scene, camera));
     this.ao = new GTAOPass(scene, camera, 1, 1);
@@ -46,7 +65,7 @@ export class PostFX {
     this.ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.4, thickness: 1.5, scale: 1.1, samples: 12 });
     this.ao.blendIntensity = 0.85;
     this.composer.addPass(this.ao);
-    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.22, 0.5, 0.92);
+    this.bloom = new UnrealBloomPass(new THREE.Vector2(1, 1), 0.18, 0.55, 0.95);
     this.composer.addPass(this.bloom);
     this.composer.addPass(new ShaderPass(GradeShader));
     this.composer.addPass(new OutputPass());
@@ -60,11 +79,12 @@ export class PostFX {
   }
 
   private apply(): void {
-    this.ao.enabled = this.quality === 'high';
+    this.ao.enabled = this.quality === 'high' && !this.mobile;
     this.bloom.enabled = this.quality !== 'low';
     this.renderer.shadowMap.enabled = true;
     this.renderer.setPixelRatio(this.quality === 'low' ? 1 : this.ratio);
     this.resize(innerWidth, innerHeight);
+    this.onQualityChange(this.quality, this.mobile);
   }
 
   resize(w: number, h: number): void {
@@ -73,15 +93,21 @@ export class PostFX {
     this.composer.setSize(w, h);
   }
 
-  // Schlechte Bildrate -> Qualität/Auflösung automatisch senken.
+  // Schlechte Bildrate -> Qualität/Auflösung automatisch sanft absenken.
   render(dt: number): void {
-    if (dt > 0.034) { this.slow++; this.fast = 0; } else if (dt < 0.02) { this.fast++; this.slow = Math.max(0, this.slow - 1); }
+    if (dt > 0.036) this.slow++;
+    else if (dt < 0.022) this.slow = Math.max(0, this.slow - 1);
     if (this.slow > 90) {
       this.slow = 0;
       if (this.quality === 'high') this.setQuality('med');
-      else if (this.ratio > 1.25) { this.ratio = Math.max(1, this.ratio - 0.5); this.apply(); }
+      else if (this.ratio > 1.15) { this.ratio = Math.max(1, this.ratio - 0.35); this.apply(); }
       else if (this.quality === 'med') this.setQuality('low');
     }
-    this.composer.render(dt);
+    // Auf 'low' direkt ohne teuren EffectComposer-Umweg rendern -> massiver FPS- & Akku-Gewinn auf Tablets!
+    if (this.quality === 'low') {
+      this.renderer.render(this.scene, this.camera);
+    } else {
+      this.composer.render(dt);
+    }
   }
 }

@@ -1,15 +1,24 @@
 import * as THREE from 'three';
 import { createBuildItem, createKorok, toon } from './characters';
 import { blob, soft } from './nature';
-import { plankTexture } from './textures';
+import { fabricNormal, plankNormal, plankTexture, plasterNormal } from './textures';
 
 export interface Obstacle {
   x: number;
   z: number;
   r: number;
   h: number;
-  kind?: 'tree' | 'cactus' | 'solid';
+  kind?: 'tree' | 'cactus' | 'solid' | 'tower';
   obj?: THREE.Object3D;
+  /** Kann beklettert werden (z. B. Aussichtsturm, Felsen). */
+  climbable?: boolean;
+  /** Verbleibende Schläge für 3-Schlag-Baumfällen. */
+  hp?: number;
+  maxHp?: number;
+  /** Wackel-Timer nach Axtschlag. */
+  shakeT?: number;
+  shakeDx?: number;
+  shakeDz?: number;
 }
 
 export interface Interior {
@@ -36,28 +45,43 @@ export function buildInterior(ox: number, key: string): Interior {
   const wood = 0x8a5a2b, cream = 0xf2e2b8;
   const add = <T extends THREE.Object3D>(o: T, x: number, y: number, z: number): T => { group.add(at(o, x, y, z)); return o; };
 
-  // Dielenboden
-  const floorMat = toon(0xd2a468);
+  // Dielenboden mit PBR-Holzmaserung & Normal-Map
+  const floorMat = toon(0xc89658);
   const tex = plankTexture().clone();
   tex.needsUpdate = true;
-  tex.repeat.set(2, 1.6);
+  tex.repeat.set(2.4, 1.8);
+  const fn = plankNormal().clone();
+  fn.needsUpdate = true;
+  fn.repeat.set(2.4, 1.8);
   floorMat.map = tex;
+  floorMat.normalMap = fn;
+  floorMat.normalScale.set(0.75, 0.75);
+  floorMat.roughness = 0.72;
   const floor = new THREE.Mesh(new THREE.BoxGeometry(9, 0.2, 7), floorMat);
   floor.receiveShadow = true;
   add(floor, ox, -0.1, 0);
 
-  // Runder Teppich mit Rand
-  // Deutlich gestaffelte Höhen, sonst flackern gleich hohe Flächen (Z-Fighting)
-  ([[1.9, 0x8f2f2a], [1.7, 0xc2453a], [1.25, 0xe8b04a], [1.1, 0xc2453a]] as [number, number][]).forEach(([r, c], k) => {
-    const rug = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.03, 36), toon(c));
+  // Runder Webteppich mit Stoff-Normal-Map
+  ([[1.9, 0x7e2a26], [1.7, 0xaa3c32], [1.25, 0xd8a242], [1.1, 0xaa3c32]] as [number, number][]).forEach(([r, c], k) => {
+    const rm = toon(c);
+    rm.normalMap = fabricNormal();
+    rm.normalScale.set(0.6, 0.6);
+    rm.roughness = 0.92;
+    const rug = new THREE.Mesh(new THREE.CylinderGeometry(r, r, 0.03, 36), rm);
     rug.receiveShadow = true;
     add(rug, ox, 0.03 + k * 0.02, 0.4);
   });
 
-  // Wände mit Holzsockel, Leisten und Balken
-  add(soft(9.4, 2.8, 0.3, cream, 0.05), ox, 1.4, -3.65);
-  add(soft(0.3, 2.8, 7.3, 0xe6d3a0, 0.05), ox - 4.65, 1.4, 0);
-  add(soft(0.3, 2.8, 7.3, 0xe6d3a0, 0.05), ox + 4.65, 1.4, 0);
+  // Wände mit handverputzter Normal-Map, Holzsockel, Leisten und Balken
+  const wallBack = add(soft(9.4, 2.8, 0.3, cream, 0.05), ox, 1.4, -3.65);
+  const wallL = add(soft(0.3, 2.8, 7.3, 0xe2ce9c, 0.05), ox - 4.65, 1.4, 0);
+  const wallR = add(soft(0.3, 2.8, 7.3, 0xe2ce9c, 0.05), ox + 4.65, 1.4, 0);
+  for (const w of [wallBack, wallL, wallR]) {
+    const wm = w.material as THREE.MeshStandardMaterial;
+    wm.normalMap = plasterNormal();
+    wm.normalScale.set(0.55, 0.55);
+    wm.roughness = 0.9;
+  }
   add(soft(9.0, 0.9, 0.1, 0xb98a55, 0.03), ox, 0.45, -3.45);
   add(soft(9.0, 0.08, 0.14, wood, 0.02), ox, 0.92, -3.42);
   add(soft(9.0, 0.12, 0.14, wood, 0.02), ox, 2.72, -3.45);

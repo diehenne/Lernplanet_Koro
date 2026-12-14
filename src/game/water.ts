@@ -1,0 +1,209 @@
+import * as THREE from 'three';
+import { POND_BASINS, heightAt, type PondBasin } from '../core/layout';
+import { createLily, createRock } from './nature';
+import { pathTexture } from './textures';
+
+export type PondDef = PondBasin;
+/** Natürliche Teiche, Bergsee & Oase an freien landschaftlichen Plätzen (aus layout.ts). */
+export const PONDS: PondDef[] = POND_BASINS;
+
+/** Liefert die Wasseroberflächen-Höhe, wenn (x,z) in einem Teich liegt, sonst null. */
+export function waterSurfaceAt(x: number, z: number): number | null {
+  for (const p of PONDS) {
+    const r = Math.hypot((x - p.x) / p.rx, (z - p.z) / p.rz);
+    if (r < 0.96) return heightAt(p.x, p.z) + 0.44;
+  }
+  return null;
+}
+
+function seeded(seed: number): () => number {
+  return () => {
+    seed = (seed * 16807) % 2147483647;
+    return (seed - 1) / 2147483646;
+  };
+}
+
+/**
+ * Stilisierte-realistische BotW-Wasserflächen:
+ * - Animierte Wellen-Normalen mit tanzenden Sonnen-Glitzern
+ * - Echte Fresnel-Himmelsreflexion (reagiert live auf Goldene Stunde & Dämmerung!)
+ * - Tiefenverlauf (klares Türkis am Ufer -> tiefes Saphirblau in der Mitte)
+ * - Animierter weißer Uferschaum + Kiesel-/Felsufer + Seerosen
+ */
+export class WaterSystem {
+  readonly group = new THREE.Group();
+  private uniforms: Array<{
+    uTime: { value: number };
+    uSky: { value: THREE.Color };
+    uSunColor: { value: THREE.Color };
+    uSunDir: { value: THREE.Vector3 };
+  }> = [];
+
+  constructor() {
+    const rng = seeded(909);
+
+    for (const p of PONDS) {
+      // Die Teichmulde ist ~0.58m tief eingegraben → Wasserspiegel liegt natürlich eingebettet auf +0.44m über Beckengrund!
+      const y = heightAt(p.x, p.z) + 0.44;
+      const u = {
+        uTime: { value: 0 },
+        uSky: { value: new THREE.Color(0x9cd0f2) },
+        uSunColor: { value: new THREE.Color(0xfff0d0) },
+        uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.38).normalize() },
+        uShallow: { value: new THREE.Color(p.shallow) },
+        uDeep: { value: new THREE.Color(p.deep) },
+      };
+      this.uniforms.push(u);
+
+      // Sanft abfallender sandig-steiniger Uferrand unter dem Wasser
+      const bedGeo = new THREE.CircleGeometry(1.14, 36);
+      bedGeo.rotateX(-Math.PI / 2);
+      const bedMat = new THREE.MeshStandardMaterial({
+        color: 0x9c8e72,
+        map: pathTexture(),
+        roughness: 0.94,
+        transparent: true,
+        opacity: 0.75,
+        depthWrite: false,
+      });
+      const bed = new THREE.Mesh(bedGeo, bedMat);
+      bed.position.set(p.x, y - 0.36, p.z);
+      bed.scale.set(p.rx, 1, p.rz);
+      bed.receiveShadow = true;
+      this.group.add(bed);
+
+      // Animierte BotW-Wasseroberfläche
+      const wGeo = new THREE.CircleGeometry(1.0, 44);
+      wGeo.rotateX(-Math.PI / 2);
+      const wMat = new THREE.ShaderMaterial({
+        uniforms: u,
+        transparent: true,
+        depthWrite: false,
+        vertexShader: `
+          uniform float uTime;
+          varying vec2 vLocal;
+          varying vec3 vWorldPos;
+          void main() {
+            vLocal = position.xz;
+            vec3 pos = position;
+            vec4 wp = modelMatrix * vec4(pos, 1.0);
+            float r = length(vLocal);
+            float ripple = sin(wp.x * 1.9 + uTime * 2.0) * cos(wp.z * 1.7 - uTime * 1.6) * 0.025 * (1.0 - r * 0.65);
+            wp.y += ripple;
+            vWorldPos = wp.xyz;
+            gl_Position = projectionMatrix * viewMatrix * wp;
+          }
+        `,
+        fragmentShader: `
+          uniform float uTime;
+          uniform vec3 uSky;
+          uniform vec3 uSunColor;
+          uniform vec3 uSunDir;
+          uniform vec3 uShallow;
+          uniform vec3 uDeep;
+          varying vec2 vLocal;
+          varying vec3 vWorldPos;
+
+          float wave(vec2 p, float t) {
+            float w = 0.0;
+            w += sin(p.x * 2.6 + t * 1.8 + sin(p.y * 1.9 - t * 1.1)) * 0.5;
+            w += cos(p.y * 3.1 - t * 1.5 + cos(p.x * 2.2 + t * 1.3)) * 0.35;
+            w += sin((p.x + p.y) * 4.4 + t * 2.4) * 0.15;
+            return w;
+          }
+
+          void main() {
+            // Organische Teich-Kontur statt perfekter Kreis
+            float ang = atan(vLocal.y, vLocal.x);
+            float warp = 1.0 + 0.08 * sin(ang * 3.0 + 0.7) + 0.05 * cos(ang * 5.0 - 0.4);
+            float r = length(vLocal) / warp;
+            if (r > 1.0) discard;
+
+            // Normale aus 2D-Wellen-Ableitung
+            vec2 wp = vWorldPos.xz;
+            float e = 0.12;
+            float h0 = wave(wp, uTime);
+            float hx = wave(wp + vec2(e, 0.0), uTime);
+            float hz = wave(wp + vec2(0.0, e), uTime);
+            vec3 N = normalize(vec3((h0 - hx) * 0.55, 1.0, (h0 - hz) * 0.55));
+
+            vec3 V = normalize(cameraPosition - vWorldPos);
+            vec3 L = normalize(uSunDir);
+
+            // Tiefen-Farbverlauf (Ufer kristallklar türkis -> Mitte tiefblau)
+            float depth = smoothstep(0.98, 0.18, r);
+            vec3 waterCol = mix(uShallow, uDeep, pow(depth, 0.85));
+
+            // Sanfte Kaustik-Lichtlinien im flachen Bereich
+            float caustic = smoothstep(0.35, 0.85, sin(wp.x * 3.5 + uTime * 1.4) * cos(wp.y * 3.2 - uTime * 1.2) * 0.5 + 0.5);
+            waterCol += uSunColor * caustic * (1.0 - depth * 0.7) * 0.16;
+
+            // Fresnel-Himmelsreflexion (glänzt golden bei Sonnenuntergang!)
+            float fresnel = pow(1.0 - max(0.0, dot(N, V)), 3.2);
+            vec3 reflSky = mix(uSky * 1.1, uSunColor, 0.25);
+            vec3 col = mix(waterCol, reflSky, clamp(fresnel * 0.82 + 0.10, 0.0, 0.92));
+
+            // Tanzende Sonnen-Glanzpunkte auf den Wellen
+            vec3 H = normalize(L + V);
+            float spec = pow(max(0.0, dot(N, H)), 96.0);
+            float specSoft = pow(max(0.0, dot(N, H)), 18.0);
+            col += uSunColor * (spec * 1.5 + specSoft * 0.18);
+
+            // Animierter weißer BotW-Uferschaum!
+            float foamWave = sin(r * 24.0 - uTime * 2.6 + h0 * 2.0) * 0.5 + 0.5;
+            float shoreBand = smoothstep(0.76, 0.94, r) * (1.0 - smoothstep(0.95, 1.0, r));
+            float foam = shoreBand * smoothstep(0.35, 0.78, foamWave + smoothstep(0.86, 0.95, r) * 0.5);
+            col = mix(col, vec3(0.97, 0.99, 1.0), foam * 0.75);
+
+            // Weicher Übergang am alleräußersten Rand
+            float alpha = smoothstep(1.0, 0.86, r) * mix(0.72, 0.92, depth);
+            gl_FragColor = vec4(col, alpha);
+          }
+        `,
+      });
+      const water = new THREE.Mesh(wGeo, wMat);
+      water.position.set(p.x, y, p.z);
+      water.scale.set(p.rx, 1, p.rz);
+      water.renderOrder = 2;
+      this.group.add(water);
+
+      // Natürliche Ufersteine rund um den Teich
+      const stones = 7;
+      for (let i = 0; i < stones; i++) {
+        const a = (i / stones) * Math.PI * 2 + rng() * 0.5;
+        const dist = 0.96 + rng() * 0.12;
+        const sx = p.x + Math.cos(a) * p.rx * dist;
+        const sz = p.z + Math.sin(a) * p.rz * dist;
+        const rock = createRock(rng, 0x868a84);
+        rock.scale.setScalar(0.35 + rng() * 0.45);
+        rock.position.set(sx, heightAt(sx, sz) - 0.05, sz);
+        rock.rotation.y = rng() * Math.PI * 2;
+        this.group.add(rock);
+      }
+
+      // Seerosen auf der Wasseroberfläche
+      if (p.lilies) {
+        for (let i = 0; i < 4; i++) {
+          const a = rng() * Math.PI * 2;
+          const d = 0.25 + rng() * 0.45;
+          const lily = createLily();
+          lily.position.set(p.x + Math.cos(a) * p.rx * d, y + 0.01, p.z + Math.sin(a) * p.rz * d);
+          lily.scale.setScalar(0.65 + rng() * 0.45);
+          lily.rotation.y = rng() * Math.PI * 2;
+          this.group.add(lily);
+        }
+      }
+    }
+  }
+
+  update(t: number, skyColor: THREE.Color, sunColor: THREE.Color, sunDir: THREE.Vector3, visible: boolean): void {
+    this.group.visible = visible;
+    if (!visible) return;
+    for (const u of this.uniforms) {
+      u.uTime.value = t;
+      u.uSky.value.copy(skyColor);
+      u.uSunColor.value.copy(sunColor);
+      u.uSunDir.value.copy(sunDir);
+    }
+  }
+}

@@ -1,6 +1,8 @@
 import * as THREE from 'three';
 import { mergeVertices } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { toon } from './characters';
+import { cloneHouseModel, cloneRockModel, cloneSimpleModel, cloneTreeModel, onModelsReady, swapGroupContent } from './models';
+import { rockNormal, rockTexture } from './textures';
 
 const fract = (x: number): number => x - Math.floor(x);
 const h3 = (x: number, y: number, z: number, s: number): number => fract(Math.sin(x * 127.1 + y * 311.7 + z * 74.7 + s * 19.19) * 43758.5453);
@@ -79,11 +81,16 @@ function trunk(h: number, r0: number, r1: number, color: number, bend = 0.12): T
 
 export function createTree(rng: () => number, snow = false): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneTreeModel(snow);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   const seed = Math.floor(rng() * 1000);
   const h = 1.3 + rng() * 0.8;
   g.add(put(trunk(h, 0.3, 0.16, 0x7d5230), 0, h / 2, 0));
   const greens = snow ? [0x4f8f6a, 0x5aa078, 0x3f7f5a] : [0x3f9e4a, 0x52b85c, 0x2f8a52];
-  // Lockere, gestufte Tannenform aus mehreren Laubklumpen.
+  // Lockere, gestufte Tannenform aus mehreren Laubklumpen (Fallback bis GLB geladen ist).
   const tiers = 4;
   for (let i = 0; i < tiers; i++) {
     const t = i / (tiers - 1);
@@ -101,11 +108,30 @@ export function createTree(rng: () => number, snow = false): THREE.Group {
       }
     }
   }
+  onModelsReady(() => {
+    const m = cloneTreeModel(snow);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
+}
+
+function addFruitsToGhibliTree(root: THREE.Group): void {
+  for (let i = 0; i < 8; i++) {
+    const a = i * 2.35;
+    const rr = 0.85 + (i % 3) * 0.28;
+    const f = blob(0.13, i % 2 ? 0xe84d5e : 0xffcb47, i + 10, { lump: 0.04, detail: 1 });
+    root.add(put(f, Math.cos(a) * rr, 2.35 + (i % 4) * 0.24, Math.sin(a) * rr));
+  }
 }
 
 export function createFruitTree(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneTreeModel(false);
+  if (glb) {
+    g.add(glb);
+    addFruitsToGhibliTree(g);
+    return g;
+  }
   g.add(put(trunk(1.7, 0.36, 0.2, 0x7d5230, 0.2), 0, 0.85, 0));
   const spots: [number, number, number, number][] = [[0, 2.5, 0, 1.0], [0.8, 2.15, 0.2, 0.75], [-0.75, 2.2, -0.15, 0.75], [0.1, 2.2, 0.8, 0.7], [-0.1, 2.3, -0.8, 0.7], [0.1, 3.05, 0.1, 0.6]];
   spots.forEach(([x, y, z, r], i) => g.add(put(blob(r, [0x4fb35a, 0x5ec06a, 0x44a552][i % 3], 40 + i, { lump: 0.2, squash: 0.85 }), x, y, z)));
@@ -114,6 +140,13 @@ export function createFruitTree(): THREE.Group {
     const f = blob(0.14, i % 2 ? 0xe8546b : 0xffc94d, i, { lump: 0.05, detail: 2 });
     g.add(put(f, Math.cos(a) * rr, 1.9 + (i % 4) * 0.3, Math.sin(a) * rr));
   }
+  onModelsReady(() => {
+    const m = cloneTreeModel(false);
+    if (m) {
+      swapGroupContent(g, m);
+      addFruitsToGhibliTree(g);
+    }
+  });
   return g;
 }
 
@@ -148,18 +181,32 @@ export function createMushroom(color = 0xe8546b): THREE.Group {
   return g;
 }
 
-export function createRock(rng: () => number, color = 0x9aa6b5): THREE.Group {
+export function createRock(rng: () => number, color = 0x868a84): THREE.Group {
   const g = new THREE.Group();
-  const s = 0.6 + rng() * 0.9;
+  const s = 0.65 + rng() * 0.85;
+  const rotY = rng() * Math.PI * 2;
+  const glb = cloneRockModel(color);
+  if (glb) {
+    glb.scale.setScalar(s);
+    glb.rotation.y = rotY;
+    g.add(glb);
+    return g;
+  }
   const seed = Math.floor(rng() * 1000);
   const r = blob(s, color, seed, { lump: 0.38, squash: 0.75, flat: true, detail: 1 });
   r.position.y = s * 0.45;
-  r.rotation.y = rng() * 6;
+  r.rotation.y = rotY;
   g.add(r);
-  const moss = blob(s * 0.55, 0x6fae4a, seed + 3, { lump: 0.3, squash: 0.3, detail: 2 });
+  const moss = blob(s * 0.55, 0x5c8c42, seed + 3, { lump: 0.3, squash: 0.3, detail: 2 });
   g.add(put(moss, s * 0.1, s * 0.78, 0));
-  const small = blob(s * 0.35, color, seed + 9, { lump: 0.35, squash: 0.7, flat: true, detail: 1 });
-  g.add(put(small, s * 1.05, s * 0.15, s * 0.3));
+  onModelsReady(() => {
+    const m = cloneRockModel(color);
+    if (m) {
+      m.scale.setScalar(s);
+      m.rotation.y = rotY;
+      swapGroupContent(g, m);
+    }
+  });
   return g;
 }
 
@@ -186,6 +233,10 @@ export function createMountain(rng: () => number): THREE.Group {
   geo.computeVertexNormals();
   const m = toon(0xffffff);
   m.vertexColors = true;
+  m.map = rockTexture();
+  m.normalMap = rockNormal();
+  m.normalScale.set(1.2, 1.2);
+  m.roughness = 0.92;
   g.add(put(setup(new THREE.Mesh(geo, m)), 0, h / 2, 0));
   return g;
 }
@@ -286,6 +337,11 @@ function gableRoof(w: number, d: number, rise: number, color: number): THREE.Gro
 
 export function createHouse(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneHouseModel();
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   const wall = 0xf2e2b8, wood = 0x8a5a2b;
   g.add(put(soft(2.6, 0.3, 2.2, 0x9a9aa6, 0.05), 0, 0.15, 0));
   g.add(put(soft(2.4, 1.5, 2.0, wall, 0.07), 0, 1.05, 0));
@@ -319,6 +375,10 @@ export function createHouse(): THREE.Group {
   }
   // Efeu / Busch an der Ecke
   g.add(put(blob(0.3, 0x3f9e4a, 5, { lump: 0.25, squash: 0.9 }), -1.3, 0.3, 0.7));
+  onModelsReady(() => {
+    const m = cloneHouseModel();
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
@@ -386,9 +446,14 @@ export function createDeadTree(rng: () => number): THREE.Group {
   return g;
 }
 
-/** Laterne mit leuchtendem Glas (Bloom macht den Schein). */
+/** Dorflaterne mit warm leuchtendem Glas (Bloom macht den Schein). */
 export function createLantern(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneSimpleModel('lantern_botw', 0.95);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   const dark = 0x4a3a2c;
   g.add(put(soft(0.16, 1.9, 0.16, dark, 0.03), 0, 0.95, 0));
   g.add(put(soft(0.5, 0.08, 0.1, dark, 0.02), 0.2, 1.85, 0));
@@ -397,6 +462,10 @@ export function createLantern(): THREE.Group {
   glass.position.set(0.4, 1.68, 0);
   g.add(glass);
   g.add(put(soft(0.3, 0.06, 0.3, dark, 0.02), 0.4, 1.9, 0));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('lantern_botw', 0.95);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
@@ -412,5 +481,110 @@ export function createBunting(len: number): THREE.Group {
     flag.position.set((t - 0.5) * len, 2.1 - Math.sin(t * Math.PI) * 0.45, 0);
     g.add(flag);
   }
+  return g;
+}
+
+/** Verwitterter antiker BotW-Stein-Ruinenbogen mit Moos. */
+export function createRuinArch(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('ruin_arch', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  for (const s of [-2.1, 2.1]) g.add(put(soft(0.95, 3.6, 0.95, 0x8e8a80, 0.06), s, 1.8, 0));
+  g.add(put(soft(5.2, 0.7, 1.0, 0x9c978b, 0.06), 0, 3.9, 0));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('ruin_arch', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
+  return g;
+}
+
+/** Rustikale gewölbte Holzbrücke mit Steinpfeilern (Spannweite ca. 7.6m entlang lokaler X-Achse). */
+export function createWoodBridge(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('bridge_wood', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  g.add(put(soft(7.6, 0.25, 2.6, 0x9b6d43, 0.04), 0, 0.4, 0));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('bridge_wood', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
+  return g;
+}
+
+/** Ikonischer BotW-Aussichtsturm (kletterbare Plattform auf y = 3.6m, ideal zum Gleitschirm-Start!). */
+export function createLookoutTower(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('tower_lookout', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  g.add(put(soft(3.0, 3.6, 3.0, 0x7b5230, 0.06), 0, 1.8, 0));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('tower_lookout', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
+  return g;
+}
+
+/** Gefällter Eichen-Baumstumpf mit Wurzelanläufen & heller Schnittfläche. */
+export function createTreeStump(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('stump_botw', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  g.add(put(setup(new THREE.Mesh(new THREE.CylinderGeometry(0.38, 0.52, 0.65, 12), toon(0x6b4b32))), 0, 0.32, 0));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('stump_botw', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
+  return g;
+}
+
+/** Frisch geschlagener Holzstamm / Scheit (springt beim Baumfällen heraus). */
+export function createWoodLog(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('log_botw', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  const m = setup(new THREE.Mesh(new THREE.CylinderGeometry(0.15, 0.15, 0.85, 10), toon(0x7c5334)));
+  m.rotation.z = Math.PI / 2;
+  m.position.y = 0.15;
+  g.add(m);
+  onModelsReady(() => {
+    const mdl = cloneSimpleModel('log_botw', 1.0);
+    if (mdl) swapGroupContent(g, mdl);
+  });
+  return g;
+}
+
+/** BotW-Korok-Blatt-Gleitschirm (wird beim Gleiten über dem Helden eingeblendet). */
+export function createParaglider(): THREE.Group {
+  const g = new THREE.Group();
+  const glb = cloneSimpleModel('glider_leaf', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
+  const wing = setup(new THREE.Mesh(new THREE.BoxGeometry(2.4, 0.06, 0.72), toon(0xf2e8cf)));
+  wing.position.y = 0.6;
+  g.add(wing);
+  const bar = setup(new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.7, 8), toon(0x6d4728)));
+  bar.rotation.z = Math.PI / 2;
+  g.add(bar);
+  onModelsReady(() => {
+    const mdl = cloneSimpleModel('glider_leaf', 1.0);
+    if (mdl) swapGroupContent(g, mdl);
+  });
   return g;
 }

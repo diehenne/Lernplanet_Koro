@@ -64,8 +64,27 @@ export function landmarksOf(op: Op): { summit: Pt; plateau: Pt; valley: Pt; ramp
   };
 }
 
-export const PLATEAU = { hx: 6, hz: 4.5, h: 2.4 };
-export const SUMMIT_H = 5.5;
+export const PLATEAU = { hx: 6.2, hz: 4.6, h: 3.8 };
+export const SUMMIT_H = 9.0;
+
+/** Natürliche Teich-Mulden (Einzelquelle für Terrain-Vertiefung & WaterSystem). */
+export interface PondBasin {
+  x: number;
+  z: number;
+  rx: number;
+  rz: number;
+  shallow: number;
+  deep: number;
+  lilies?: boolean;
+}
+export const POND_BASINS: PondBasin[] = [
+  { x: -14.5, z: 3.5, rx: 5.2, rz: 4.1, shallow: 0x5cc9c4, deep: 0x1e6c88, lilies: true },   // Marktplatz-Weiher West
+  { x: 15.0, z: 2.5, rx: 4.6, rz: 3.8, shallow: 0x62cfc8, deep: 0x227490, lilies: true },    // Marktplatz-Teich Ost
+  { x: -16.0, z: -45.0, rx: 6.2, rz: 4.8, shallow: 0x56c2b4, deep: 0x1a6278, lilies: true }, // Waldsee (Plus-Wald)
+  { x: 16.0, z: -45.0, rx: 5.6, rz: 4.6, shallow: 0x7ad4e6, deep: 0x246a98, lilies: false }, // Gletschersee (Minus-Berge)
+  { x: -16.0, z: 45.0, rx: 5.2, rz: 4.2, shallow: 0x4ec8a8, deep: 0x1b6d68, lilies: true },  // Wüstenoase (Mal-Wüste)
+  { x: 16.0, z: 45.0, rx: 6.5, rz: 5.2, shallow: 0x46b09a, deep: 0x174d58, lilies: true },   // Zauberlagune (Geteilt-Sumpf)
+];
 
 /** Zusätzliche Mathe-Stellen auf Gipfel, Plateau und im Tal. */
 export function extraStations(op: Op): Station[] {
@@ -155,25 +174,83 @@ export function areaStations(a: Area): Station[] {
 }
 export const englishStations = (): Station[] => areaStations(AREAS[0]);
 
-/** Geländehöhe: sanfte Hügel, flach um Marktplatz, Dörfer und Wege, dazu Gipfel, Plateaus und Täler. Die Bereiche außerhalb sind eben. */
+/** Geländehöhe: abwechslungsreiches BotW-Relief mit Hügeln, Graten, Gipfeln, Felsplateaus, Tälern & Teichmulden; Dörfer, Marktplatz und Hauptwege bleiben sauber begehbar. */
 export function heightAt(x: number, z: number): number {
   if (x > 500) return 0;
-  let flat = smooth(10, 18, Math.hypot(x, z));
+
+  // 1. Flach-Maske für Marktplatz, Dörfer, Verbindungswege & besondere Stationen
+  let flat = smooth(9.5, 17.5, Math.hypot(x, z));
   for (const m of LANDMARKS) {
     flat = Math.min(flat, smooth(11, 19, Math.hypot(x - m.c.x, z - m.c.z)));
-    flat = Math.min(flat, smooth(2.5, 6, segDist(x, z, 0, 0, m.c.x, m.c.z)));
+    flat = Math.min(flat, smooth(2.6, 6.2, segDist(x, z, 0, 0, m.c.x, m.c.z)));
   }
-  flat *= 1 - smooth(50, 64, Math.max(Math.abs(x), Math.abs(z)));
-  let h = (1.5 * Math.sin(x * 0.085 + 1.7) * Math.cos(z * 0.07 + 0.6) + 0.8 * Math.sin(x * 0.19 + z * 0.15 + 2)) * 0.6 * flat;
+  // Bello-Station & äußere Straßenachsen sanft halten
+  flat = Math.min(flat, smooth(4.5, 9.5, Math.hypot(x - DOG_STATION.x, z - DOG_STATION.z)));
+  flat = Math.min(flat, smooth(3.5, 8.0, Math.hypot(x - WALL_STATION.x, z - WALL_STATION.z)));
+  // Ufer rund um alle Teiche sanft ebnen, damit jeder See perfekt waagerecht im Gelände liegt
+  for (const p of POND_BASINS) {
+    const pr = Math.hypot((x - p.x) / p.rx, (z - p.z) / p.rz);
+    flat = Math.min(flat, smooth(1.15, 2.1, pr));
+  }
+  // Hauptachsen zu den äußeren Lernbereichen bleiben gut laufbar
+  flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, 0, 0, 0, -SPACING)));
+  flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, 0, 0, -SPACING, 0)));
+  flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, 0, 0, SPACING, 0)));
+  flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, -SPACING, 0, -SPACING, -SPACING)));
+  flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, SPACING, 0, SPACING, -SPACING)));
+  flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, -SPACING, -SPACING, SPACING, -SPACING)));
+
+  // Lernbereiche außerhalb: sanfte Wiesen in der Mitte, leichte Hügel am Rand
+  let areaFlat = 1;
+  for (const ar of AREAS) {
+    areaFlat = Math.min(areaFlat, smooth(21, 35, Math.hypot(x - ar.center.x, z - ar.center.z)));
+  }
+
+  const innerMask = 1 - smooth(52, 66, Math.max(Math.abs(x), Math.abs(z)));
+  const outerMask = smooth(54, 72, Math.max(Math.abs(x), Math.abs(z))) * areaFlat * flat;
+
+  // 2. Lebendige mehrschichtige BotW-Hügel & Bodenwellen in den 4 Haupt-Biomen
+  const macroHills =
+    1.95 * Math.sin(x * 0.068 + 1.4) * Math.cos(z * 0.062 + 0.5) +
+    1.15 * Math.sin(x * 0.135 - z * 0.105 + 2.1) +
+    0.55 * Math.cos(x * 0.23 + z * 0.19 - 0.8);
+  // Sanfte Fels-Terrassen-Stufung auf höheren Hügeln für BotW-Charakter
+  const ridged = Math.max(0, Math.sin(x * 0.048 + z * 0.052 + 0.7)) ** 2 * 2.1;
+  let h = (macroHills * 0.85 + ridged * 0.65) * flat * innerMask;
+
+  // Äußere Wildnis rund um die Lernbereiche bekommt ebenfalls echte Hügel & Täler (2–4.5m)!
+  if (outerMask > 0.001) {
+    const wild =
+      2.4 * Math.sin(x * 0.045 + 0.9) * Math.cos(z * 0.048 - 0.4) +
+      1.35 * Math.sin(x * 0.095 + z * 0.082 + 1.7) +
+      0.55 * Math.cos(x * 0.17 - z * 0.14);
+    h += wild * outerMask;
+  }
+
+  // 3. Markante BotW-Gipfel, kletterbare Hochplateaus (mit Rampe) & tiefe Täler
   for (const m of LANDMARKS) {
-    h += SUMMIT_H * gauss(x - m.summit.x, z - m.summit.z, 7.5);
-    h -= 2.2 * gauss(x - m.valley.x, z - m.valley.z, 6);
+    // Hoher Aussichtsgipfel mit markanter Silhouette (perfekt für Klettern & Gleitschirm!)
+    h += SUMMIT_H * 0.68 * gauss(x - m.summit.x, z - m.summit.z, 7.2);
+    h += SUMMIT_H * 0.36 * gauss(x - m.summit.x, z - m.summit.z, 4.0);
+    // Tiefes Tal mit steilen Hängen
+    h -= 3.1 * gauss(x - m.valley.x, z - m.valley.z, 6.0);
+    // Markantes Fels-Plateau mit steilen kletterbaren Klippen & sanfter Zugangsrampe
     const qx = Math.abs(x - m.plateau.x) - PLATEAU.hx, qz = Math.abs(z - m.plateau.z) - PLATEAU.hz;
     const d = Math.hypot(Math.max(qx, 0), Math.max(qz, 0)) + Math.min(Math.max(qx, qz), 0);
     const onRampSide = (z - m.plateau.z) * m.rampDir > 0;
-    const w = 0.9 + (onRampSide ? 8 * Math.exp(-(((x - m.plateau.x) / 2.2) ** 2)) : 0);
+    const w = 1.05 + (onRampSide ? 9.5 * Math.exp(-(((x - m.plateau.x) / 2.6) ** 2)) : 0);
     h += PLATEAU.h * (1 - smooth(0, w, d));
   }
+
+  // 4. Natürliche flache Mulden für alle Teiche (damit jeder See perfekt waagerecht im Boden liegt!)
+  for (const p of POND_BASINS) {
+    const r = Math.hypot((x - p.x) / (p.rx * 1.12), (z - p.z) / (p.rz * 1.12));
+    if (r < 1.28) {
+      const basin = 1 - smooth(0.35, 1.28, r);
+      h -= 0.58 * basin;
+    }
+  }
+
   return h;
 }
 

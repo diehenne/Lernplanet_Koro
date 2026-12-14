@@ -1,58 +1,19 @@
 import * as THREE from 'three';
 import { sharedGrain } from './textures';
-import { createBush, createFlower, createHouse, createTree } from './nature';
+import { createBush, createFlower, createHouse, createParaglider, createTree } from './nature';
 export { createHouse, createCactus, createDeadTree, createTree, createFruitTree, createMushroom, createRock, createMountain, createLily } from './nature';
 import { itemById } from '../core/shop';
 import type { Op } from '../core/types';
+import { applyBotwToon } from './botwShader';
+import { AVATAR_MODEL, cloneKorokModel, cloneSimpleModel, getModel, onModelsReady, swapGroupContent } from './models';
 
 export function toon(color: number): THREE.MeshStandardMaterial {
-  const m = new THREE.MeshStandardMaterial({ color, roughness: 0.72, metalness: 0, bumpMap: sharedGrain(), bumpScale: 1.2 });
-  m.onBeforeCompile = (sh) => {
-    // Weiches Randlicht (Fresnel) und aufgehellte Schatten für den Cartoon-Look.
-    sh.fragmentShader = sh.fragmentShader.replace(
-      '#include <opaque_fragment>',
-      `float rim = pow(1.0 - saturate(dot(normalize(vNormal), normalize(vViewPosition))), 2.5);
-       outgoingLight += diffuseColor.rgb * rim * 0.35 + diffuseColor.rgb * 0.04;
-       #include <opaque_fragment>`,
-    );
-  };
-  return m;
+  const m = new THREE.MeshStandardMaterial({ color, roughness: 0.78, metalness: 0, bumpMap: sharedGrain(), bumpScale: 0.45 });
+  return applyBotwToon(m, { stylize: 0.28, rim: 0.14 });
 }
 
-const outlineCache = new Map<number, THREE.ShaderMaterial>();
-function outlineMat(t: number): THREE.ShaderMaterial {
-  const k = Math.round(t * 1000);
-  let m = outlineCache.get(k);
-  if (!m) {
-    m = new THREE.ShaderMaterial({
-      side: THREE.BackSide,
-      uniforms: { t: { value: t } },
-      vertexShader: 'uniform float t; void main(){ gl_Position = projectionMatrix * modelViewMatrix * vec4(position + normal * t, 1.0); }',
-      fragmentShader: 'void main(){ gl_FragColor = vec4(0.16, 0.1, 0.07, 1.0); }',
-    });
-    outlineCache.set(k, m);
-  }
-  return m;
-}
-
-/** Dunkle Kontur (Inverted-Hull) um alle Körperteile – typischer Cartoon-Look. */
+/** Natürlicher BotW-PBR-Stil ohne harte schwarze Cartoon-Konturen. */
 export function outline<T extends THREE.Object3D>(root: T): T {
-  const meshes: THREE.Mesh[] = [];
-  root.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (m.isMesh && !(m as THREE.SkinnedMesh).isSkinnedMesh && !m.userData.noOutline) meshes.push(m);
-  });
-  for (const m of meshes) {
-    const mat = m.material as THREE.Material;
-    if (mat.transparent) continue;
-    m.geometry.computeBoundingSphere();
-    const r = m.geometry.boundingSphere?.radius ?? 0.2;
-    const o = new THREE.Mesh(m.geometry, outlineMat(Math.min(0.03, Math.max(0.006, r * 0.05))));
-    o.userData.noOutline = true;
-    o.castShadow = false;
-    o.receiveShadow = false;
-    m.add(o);
-  }
   return root;
 }
 
@@ -126,6 +87,7 @@ export interface HeroParts {
   hand: THREE.Group;
   tail: THREE.Object3D | null;
   cape: THREE.Object3D;
+  glider: THREE.Group;
   eyes: THREE.Object3D[];
   acc: Record<string, THREE.Object3D>;
 }
@@ -254,8 +216,132 @@ function buildAnimalHead(avatar: string, head: THREE.Group, a: AnimalLook, eyeLi
   }
 }
 
-/** Tierkind-Entdecker: das gewählte Tier mit Kapuzenjacke, Rucksack, Schal und Turnschuhen. */
+function attachHeroShopGear(
+  head: THREE.Object3D,
+  torso: THREE.Object3D,
+  realistic = false,
+): { cape: THREE.Object3D; acc: Record<string, THREE.Object3D> } {
+  const slot = <T extends THREE.Object3D>(o: T, name: string): T => {
+    o.userData.slot = name;
+    return o;
+  };
+  const hs = realistic ? 0.62 : 1;
+  // Mütze (nur über den Shop): runde Bommelmütze mit Umschlag
+  const dome = slot(mesh(new THREE.SphereGeometry(0.45 * hs, 32, 20, 0, Math.PI * 2, 0, Math.PI * 0.46), DEFAULT_COLORS.cap), 'cap');
+  dome.position.set(0, 0.10 * hs, -0.02 * hs);
+  dome.rotation.x = -0.15;
+  head.add(dome);
+  const band = slot(mesh(new THREE.TorusGeometry(0.43 * hs, 0.06 * hs, 12, 32), DEFAULT_COLORS.cap), 'cap');
+  band.rotation.x = Math.PI / 2 - 0.15;
+  band.position.set(0, 0.13 * hs, -0.02 * hs);
+  head.add(band);
+  const pom = at(mesh(new THREE.SphereGeometry(0.12 * hs, 16, 12), 0xffffff), 0, 0.57 * hs, -0.06 * hs);
+  pom.userData.hat = true;
+  head.add(pom);
+  head.children.forEach((c) => { if (c.userData.slot === 'cap' || c.userData.hat) c.visible = false; });
+
+  const crown = new THREE.Group();
+  crown.add(at(mesh(new THREE.CylinderGeometry(0.27 * hs, 0.3 * hs, 0.14 * hs, 24), 0xe2b548), 0, 0.44 * hs, 0.02 * hs));
+  for (let i = 0; i < 5; i++) {
+    const a = (i / 5) * Math.PI * 2;
+    crown.add(at(mesh(new THREE.ConeGeometry(0.06 * hs, 0.2 * hs, 10), 0xe2b548), Math.sin(a) * 0.26 * hs, 0.58 * hs, Math.cos(a) * 0.26 * hs + 0.02 * hs));
+  }
+  crown.add(at(mesh(new THREE.SphereGeometry(0.05 * hs, 14, 14), 0xd4384a), 0, 0.46 * hs, 0.3 * hs));
+  const glasses = new THREE.Group();
+  for (const s of [-1, 1]) {
+    const lens = mesh(new THREE.CylinderGeometry(0.11 * hs, 0.11 * hs, 0.035 * hs, 24), 0x1a1a22);
+    lens.rotation.x = Math.PI / 2;
+    glasses.add(at(lens, s * 0.16 * hs, 0.06 * hs, 0.42 * hs));
+  }
+  glasses.add(at(mesh(new THREE.BoxGeometry(0.11 * hs, 0.03 * hs, 0.03 * hs), 0x1a1a22), 0, 0.07 * hs, 0.43 * hs));
+  const capePivot = new THREE.Group();
+  capePivot.position.set(0, realistic ? 0.58 : 0.62, realistic ? -0.24 : -0.42);
+  const capeMesh = mesh(new THREE.BoxGeometry(realistic ? 0.56 : 0.7, 0.92, 0.04), 0xb83c38);
+  capeMesh.position.set(0, -0.36, -0.14);
+  capeMesh.rotation.x = 0.12;
+  capePivot.add(capeMesh);
+  head.add(crown, glasses);
+  torso.add(capePivot);
+  const acc = { 'acc-crown': crown, 'acc-glasses': glasses, 'acc-cape': capePivot };
+  Object.values(acc).forEach((a) => (a.visible = false));
+  return { cape: capePivot, acc };
+}
+
+/** Baut den realistischen Blender-Tierhelden aus dem passenden GLB und verbindet alle Gelenke mit HeroParts. */
+function createHeroFromGlb(tpl: THREE.Group): (THREE.Group & { userData: HeroParts }) | null {
+  const clone = tpl.clone(true);
+  const find = (name: string) => clone.getObjectByName(name);
+  const body = find('body') as THREE.Group | undefined;
+  const torso = find('torso') as THREE.Group | undefined;
+  const head = find('head') as THREE.Group | undefined;
+  const leg0 = find('leg_0'), leg1 = find('leg_1');
+  const knee0 = find('knee_0'), knee1 = find('knee_1');
+  const arm0 = find('arm_0'), arm1 = find('arm_1');
+  const elbow0 = find('elbow_0'), elbow1 = find('elbow_1');
+  const handR = find('hand_R') as THREE.Group | undefined;
+  const tail = find('tail') ?? null;
+  const eye0 = find('eye_0'), eye1 = find('eye_1');
+
+  if (!body || !torso || !head || !leg0 || !leg1 || !knee0 || !knee1 || !arm0 || !arm1 || !elbow0 || !elbow1 || !handR) {
+    return null;
+  }
+
+  // Tunika-Material pro Instanz klonen, damit applyOutfit() die Farbe pro Profil ändern kann.
+  clone.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (!m.isMesh) return;
+    if (m.userData.slot === 'tunic' && m.material instanceof THREE.MeshStandardMaterial) {
+      const mat = m.material.clone();
+      applyBotwToon(mat, { stylize: 0.26, rim: 0.18 });
+      m.material = mat;
+    }
+  });
+
+  const eyes: THREE.Object3D[] = [];
+  for (const e of [eye0, eye1]) {
+    if (e) {
+      e.userData.baseSy = e.scale.y || 1;
+      eyes.push(e);
+    }
+  }
+
+  const { cape, acc } = attachHeroShopGear(head, torso, true);
+  const glider = createParaglider();
+  glider.position.set(0, 0.96, 0.08);
+  glider.rotation.y = Math.PI;
+  glider.visible = false;
+  torso.add(glider);
+
+  const g = new THREE.Group() as THREE.Group & { userData: HeroParts };
+  g.add(clone);
+  g.userData = {
+    body,
+    torso,
+    head,
+    legs: [leg0, leg1],
+    knees: [knee0, knee1],
+    arms: [arm0, arm1],
+    elbows: [elbow0, elbow1],
+    hand: handR,
+    tail,
+    cape,
+    glider,
+    eyes,
+    acc,
+  };
+  return g;
+}
+
+/** Tierkind-Entdecker: nutzt das realistische Blender-GLB für alle 6 Tiere (mit prozeduralem Fallback). */
 export function createHero(avatar = '🦊'): THREE.Group & { userData: HeroParts } {
+  const key = AVATAR_MODEL[avatar];
+  if (key) {
+    const tpl = getModel(key);
+    if (tpl) {
+      const glbHero = createHeroFromGlb(tpl);
+      if (glbHero) return glbHero;
+    }
+  }
   const g = new THREE.Group() as THREE.Group & { userData: HeroParts };
   const body = new THREE.Group();
   g.add(body);
@@ -340,19 +426,6 @@ export function createHero(avatar = '🦊'): THREE.Group & { userData: HeroParts
     torso.add(tailPivot);
     tail = tailPivot;
   }
-  // Mütze (nur über den Shop): runde Bommelmütze mit Umschlag
-  const dome = slot(mesh(new THREE.SphereGeometry(0.45, 36, 24, 0, Math.PI * 2, 0, Math.PI * 0.46), DEFAULT_COLORS.cap), 'cap');
-  dome.position.set(0, 0.1, -0.02);
-  dome.rotation.x = -0.15;
-  head.add(dome);
-  const band = slot(mesh(new THREE.TorusGeometry(0.43, 0.06, 14, 40), DEFAULT_COLORS.cap), 'cap');
-  band.rotation.x = Math.PI / 2 - 0.15;
-  band.position.set(0, 0.13, -0.02);
-  head.add(band);
-  const pom = at(mesh(new THREE.SphereGeometry(0.12, 20, 16), 0xffffff), 0, 0.57, -0.06);
-  pom.userData.hat = true;
-  head.add(pom);
-  head.children.forEach((c) => { if (c.userData.slot === 'cap' || c.userData.hat) c.visible = false; });
   torso.add(head);
 
   // Rucksack
@@ -360,32 +433,14 @@ export function createHero(avatar = '🦊'): THREE.Group & { userData: HeroParts
   torso.add(at(ellipsoid(0.14, 1, 0.8, 0.5, 0xc7821f), 0, 0.22, -0.5));
   for (const s of [-1, 1]) torso.add(at(mesh(new THREE.BoxGeometry(0.05, 0.5, 0.05), 0xc7821f), s * 0.16, 0.4, 0.26));
 
-  const crown = new THREE.Group();
-  crown.add(at(mesh(new THREE.CylinderGeometry(0.27, 0.3, 0.14, 28), 0xffc83a), 0, 0.44, 0.02));
-  for (let i = 0; i < 5; i++) {
-    const a = (i / 5) * Math.PI * 2;
-    crown.add(at(mesh(new THREE.ConeGeometry(0.06, 0.2, 12), 0xffc83a), Math.sin(a) * 0.26, 0.58, Math.cos(a) * 0.26 + 0.02));
-  }
-  crown.add(at(mesh(new THREE.SphereGeometry(0.05, 16, 16), 0xe0384a), 0, 0.46, 0.3));
-  const glasses = new THREE.Group();
-  for (const s of [-1, 1]) {
-    const lens = mesh(new THREE.CylinderGeometry(0.12, 0.12, 0.04, 28), 0x1a1a22);
-    lens.rotation.x = Math.PI / 2;
-    glasses.add(at(lens, s * 0.15, 0.02, 0.41));
-  }
-  glasses.add(at(mesh(new THREE.BoxGeometry(0.1, 0.03, 0.03), 0x1a1a22), 0, 0.03, 0.42));
-  const capePivot = new THREE.Group();
-  capePivot.position.set(0, 0.62, -0.42);
-  const capeMesh = mesh(new THREE.BoxGeometry(0.7, 0.95, 0.05), 0xd8443a);
-  capeMesh.position.set(0, -0.34, -0.2);
-  capeMesh.rotation.x = 0.12;
-  capePivot.add(capeMesh);
-  head.add(crown, glasses);
-  torso.add(capePivot);
-  const acc = { 'acc-crown': crown, 'acc-glasses': glasses, 'acc-cape': capePivot };
-  Object.values(acc).forEach((a) => (a.visible = false));
+  const { cape: capePivot, acc } = attachHeroShopGear(head, torso);
+  const glider = createParaglider();
+  glider.position.set(0, 0.92, 0.08);
+  glider.rotation.y = Math.PI;
+  glider.visible = false;
+  torso.add(glider);
 
-  g.userData = { body, torso, head, legs, knees, arms, elbows, hand, tail, cape: capePivot, eyes: eyeList, acc };
+  g.userData = { body, torso, head, legs, knees, arms, elbows, hand, tail, cape: capePivot, glider, eyes: eyeList, acc };
   return outline(g);
 }
 
@@ -416,8 +471,21 @@ export function createPuppy(): THREE.Group {
   }
   const tail = taper([[0, 0.34, -0.26], [0, 0.46, -0.36], [0, 0.56, -0.34]], 0.045, 0.025, fur);
   g.add(tail);
+  const bindGlbPuppy = (target: THREE.Group): boolean => {
+    const tpl = getModel('puppy');
+    if (!tpl) return false;
+    const c = tpl.clone(true);
+    const hd = c.getObjectByName('head');
+    const tl = c.getObjectByName('tail');
+    const lgs = [0, 1, 2, 3].map((i) => c.getObjectByName(`leg_${i}`)).filter(Boolean) as THREE.Object3D[];
+    if (!hd || !tl || lgs.length !== 4) return false;
+    swapGroupContent(target, c);
+    target.userData = { head: hd, tail: tl, legs: lgs };
+    return true;
+  };
   g.userData = { head, tail, legs };
-  return outline(g);
+  if (!bindGlbPuppy(g)) onModelsReady(() => bindGlbPuppy(g));
+  return g;
 }
 
 /** Zieht dem Helden die gewählte Kleidung an (Standard: türkise Jacke und orange Mütze). */
@@ -481,8 +549,18 @@ export function createKorok(variant = 0): THREE.Group {
   }
   head.add(leaf);
   g.add(head);
+  const bindGlbKorok = (target: THREE.Group): boolean => {
+    const k = cloneKorokModel(variant);
+    if (!k) return false;
+    k.scale.setScalar(1.22);
+    const topLeaf = k.getObjectByName('korok_stem') ?? k;
+    swapGroupContent(target, k);
+    target.userData = { ...target.userData, leaf: topLeaf, head: k };
+    return true;
+  };
   g.userData = { leaf, head };
-  return outline(g);
+  if (!bindGlbKorok(g)) onModelsReady(() => bindGlbKorok(g));
+  return g;
 }
 
 export function createTablet(): THREE.Group {
@@ -528,15 +606,23 @@ export function createBuildItem(id: string): THREE.Group {
       g.add(at(mesh(new THREE.CylinderGeometry(0.05, 0.05, 2, 12), wood), 0, 1, 0));
       g.add(at(mesh(new THREE.BoxGeometry(0.8, 0.5, 0.03), 0xe8546b), 0.4, 1.7, 0));
       break;
-    case 'chest':
-      g.add(at(mesh(new THREE.BoxGeometry(0.9, 0.5, 0.55), 0x9a5a2b), 0, 0.25, 0));
-      {
+    case 'chest': {
+      const ch = cloneSimpleModel('chest_botw', 0.95);
+      if (ch) {
+        g.add(ch);
+      } else {
+        g.add(at(mesh(new THREE.BoxGeometry(0.9, 0.5, 0.55), 0x9a5a2b), 0, 0.25, 0));
         const lid = at(mesh(new THREE.CylinderGeometry(0.28, 0.28, 0.9, 24, 1, false, 0, Math.PI), 0xb06a33), 0, 0.5, 0);
         lid.rotation.z = Math.PI / 2;
         g.add(lid);
+        g.add(at(mesh(new THREE.BoxGeometry(0.1, 0.14, 0.06), 0xffd24d), 0, 0.5, 0.29));
+        onModelsReady(() => {
+          const m = cloneSimpleModel('chest_botw', 0.95);
+          if (m) swapGroupContent(g, m);
+        });
       }
-      g.add(at(mesh(new THREE.BoxGeometry(0.1, 0.14, 0.06), 0xffd24d), 0, 0.5, 0.29));
       break;
+    }
     case 'statue': {
       g.add(at(mesh(new THREE.BoxGeometry(0.9, 0.3, 0.9), 0x9a9aa6), 0, 0.15, 0));
       const k = createKorok(0);
@@ -643,6 +729,17 @@ export function createCampfire(): THREE.Group {
   }
 
   // Warmes Lagerfeuer-Licht
+  const baseGroup = new THREE.Group();
+  const bindGlbFire = (): boolean => {
+    const cf = cloneSimpleModel('campfire_botw', 0.95);
+    if (!cf) return false;
+    swapGroupContent(baseGroup, cf);
+    return true;
+  };
+  g.add(baseGroup);
+  if (!bindGlbFire()) {
+    onModelsReady(() => bindGlbFire());
+  }
   const light = new THREE.PointLight(0xff8c33, 3.2, 11, 1.6);
   light.position.set(0, 0.9, 0);
   g.add(light);
@@ -688,7 +785,37 @@ export function createSlime(color: number): THREE.Group & { userData: { body: TH
     eye.add(pupil);
     g.add(eye);
   }
+  const bindGlbSlime = (): boolean => {
+    const tpl = getModel('slime');
+    if (!tpl) return false;
+    const c = tpl.clone(true);
+    let gelMesh: THREE.Mesh | null = null;
+    c.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      if (m.name === 'slime_body') {
+        const smat = (m.material as THREE.MeshStandardMaterial).clone();
+        smat.color.setHex(color);
+        applyBotwToon(smat, { stylize: 0.22, rim: 0.38 });
+        m.material = smat;
+        m.userData.sharedAsset = false;
+        gelMesh = m;
+      } else if (m.name === 'slime_core') {
+        const cmat = (m.material as THREE.MeshStandardMaterial).clone();
+        cmat.color.setHex(color);
+        cmat.emissive.setHex(color);
+        m.material = cmat;
+        m.userData.sharedAsset = false;
+      }
+    });
+    if (!gelMesh) return false;
+    c.scale.setScalar(1.25);
+    swapGroupContent(g, c);
+    g.userData.body = gelMesh;
+    return true;
+  };
   g.userData = { body };
+  if (!bindGlbSlime()) onModelsReady(() => bindGlbSlime());
   return g;
 }
 
@@ -780,23 +907,41 @@ export function createConstructionSite(): THREE.Group {
 
 export function createStall(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneSimpleModel('stall_botw', 1.02);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   g.add(at(mesh(new THREE.BoxGeometry(2.2, 0.8, 0.8), 0xb97a3e), 0, 0.4, 0.6));
   for (let i = 0; i < 4; i++) g.add(at(mesh(new THREE.BoxGeometry(0.56, 0.08, 1.6), i % 2 ? 0xffffff : 0x3f9e4a), -0.82 + i * 0.55, 2.0, 0.2));
   for (const x of [-1.05, 1.05]) g.add(at(mesh(new THREE.CylinderGeometry(0.05, 0.05, 2, 12), 0x8a5a2b), x, 1.0, -0.4));
   g.add(at(mesh(new THREE.OctahedronGeometry(0.22), 0x38d46b), -0.5, 0.95, 0.6));
   g.add(at(mesh(new THREE.OctahedronGeometry(0.22), 0x4aa8ff), 0, 0.95, 0.6));
   g.add(at(mesh(new THREE.OctahedronGeometry(0.22), 0xe8546b), 0.5, 0.95, 0.6));
+  onModelsReady(() => {
+    const m = cloneSimpleModel('stall_botw', 1.02);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
-/** Wegweiser auf dem Marktplatz: ein Brett je Welt. */
+/** Wegweiser auf dem Marktplatz: rustikaler Holzwegweiser. */
 export function createSignpost(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneSimpleModel('signpost_botw', 1.15);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   g.add(at(mesh(new THREE.CylinderGeometry(0.1, 0.12, 2.6, 16), 0x8a5a2b), 0, 1.3, 0));
   const boards: [number, number][] = [[0xe8f0ff, 1], [0x58b848, -1], [0xf0b84a, 1], [0x8a6ab0, -1]];
   boards.forEach(([c, dir], i) => {
     const b = at(mesh(new THREE.BoxGeometry(1.2, 0.3, 0.06), c), dir * 0.5, 2.3 - i * 0.42, 0.1);
     g.add(b);
+  });
+  onModelsReady(() => {
+    const m = cloneSimpleModel('signpost_botw', 1.15);
+    if (m) swapGroupContent(g, m);
   });
   return g;
 }

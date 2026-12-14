@@ -6,3 +6,5 @@ dist-single
 tools/.venv-tts
 tools/voice-samples
 tools/.cache/audio_qwen
+tools/blender/__pycache__
+tools/blender/previews

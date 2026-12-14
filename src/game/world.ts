@@ -1,6 +1,6 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
-import { groundTexture, groundBump, pathTexture } from './textures';
+import { Sky } from 'three/examples/jsm/objects/Sky.js';
+import { groundTexture, groundNormal, pathTexture, pathNormal, rockTexture } from './textures';
 import { sfx } from '../ui/sfx';
 import type { Op, Profile } from '../core/types';
 import { OPS } from '../core/types';
@@ -15,13 +15,20 @@ import {
   createLily, createMountain, createMushroom, createRock, createSignpost, createSlime, createSparkle, createStall,
   createTablet, createTool, createTree, createHouse, applyOutfit, toon,
 } from './characters';
-import { createFlower, createBush, createLantern, createBunting } from './nature';
-import { PostFX } from './post';
+import {
+  createFlower, createBush, createLantern, createBunting,
+  createRuinArch, createWoodBridge, createLookoutTower, createTreeStump, createWoodLog,
+} from './nature';
+import { PostFX, isMobileOrTablet } from './post';
 import { Grass } from './grass';
 import { buildInterior, type Interior, type Obstacle } from './interior';
-import { HeroAnimator } from './heroAnim';
+import { HeroAnimator, type SurfaceKind } from './heroAnim';
+import { botwTime, applyTerrainBotwShader } from './botwShader';
+import { ensureAvatarModel, onModelsReady, preloadModels } from './models';
+import { PONDS, WaterSystem, waterSurfaceAt } from './water';
+import { WildlifeAndHorizon } from './wildlife';
 
-const SKY_TINT = new THREE.Color(0.62, 0.8, 1.15);
+const SKY_TINT = new THREE.Color(0.48, 0.72, 1.18);
 export type { Station } from '../core/layout';
 export type ActionKind = 'place' | 'open' | 'talk' | 'fire' | 'ignite' | 'sword' | 'axe' | 'shovel' | null;
 export interface Ctx {
@@ -35,12 +42,12 @@ interface Theme {
   sun: number;
 }
 const THEMES: Record<Op, Theme> = {
-  add: { ground: 0x7fcf6a, sky: 0xbfe8ff, sun: 0xfff2cc },
-  sub: { ground: 0xe3edf5, sky: 0xcfe0f2, sun: 0xeaf2ff },
-  mul: { ground: 0xf0d58a, sky: 0xffe3b0, sun: 0xffe0a0 },
-  div: { ground: 0x6a9a74, sky: 0xc9dcc4, sun: 0xe8f5d0 },
+  add: { ground: 0x629648, sky: 0x9cd0f2, sun: 0xfff0d0 },
+  sub: { ground: 0xdce6f0, sky: 0xbed6ec, sun: 0xf0f6ff },
+  mul: { ground: 0xd8b674, sky: 0xf4d8a6, sun: 0xffe0a4 },
+  div: { ground: 0x4e7c58, sky: 0xb2cec0, sun: 0xe6f2d8 },
 };
-const INTERIOR_SKY = 0xf6e7c8;
+const INTERIOR_SKY = 0xf4e4c4;
 const INTERIOR_X = 1000;
 
 const WALK = 5;
@@ -48,7 +55,7 @@ const RUN = 9;
 const JUMP_V = 7.8;
 const GRAVITY = 22;
 const HERO_R = 0.4;
-const CULL = 58;
+const CULL = 86;
 const BUILD_R: Record<string, number> = { flower: 0.2, fence: 0.7, bush: 0.5, lantern: 0.3, tree: 0.6, flag: 0.3, chest: 0.55, statue: 0.5, fountain: 1.1, house: 1.3, wood: 0.55 };
 const BUILD_H: Record<string, number> = { flower: 0.3, fence: 0.8, bush: 0.7, lantern: 99, tree: 99, flag: 99, chest: 0.6, statue: 99, fountain: 99, house: 99, wood: 0.4 };
 const FIRE_SAFE_R = 8.5;
@@ -64,7 +71,7 @@ function seeded(seed: number): () => number {
 
 function disposeTree(o: THREE.Object3D): void {
   o.traverse((c) => {
-    if (c instanceof THREE.Mesh) {
+    if (c instanceof THREE.Mesh && !c.userData.sharedAsset) {
       c.geometry.dispose();
       (Array.isArray(c.material) ? c.material : [c.material]).forEach((m) => m.dispose());
     }
@@ -77,7 +84,7 @@ const smooth = (a: number, b: number, x: number) => {
 };
 
 /** Mischt die vier Weltfarben nach Position (Quadranten mit weichem Übergang). */
-const NORTH_GREEN = new THREE.Color(0x7fc566);
+const NORTH_GREEN = new THREE.Color(0x609446);
 const smoothstep = (a: number, b: number, x: number): number => {
   const t = Math.min(1, Math.max(0, (x - a) / (b - a)));
   return t * t * (3 - 2 * t);
@@ -106,6 +113,46 @@ interface Enemy {
   dead: number;
   kx: number;
   kz: number;
+  /** Kurzes weißes Treffer-Aufblitzen. */
+  flashT: number;
+  /** Angriffs-Ankündigung (Ducken & Leuchten) vor dem Sprungangriff. */
+  telegraph: number;
+  lungeT: number;
+  lungeDx: number;
+  lungeDz: number;
+  lungeCd: number;
+}
+interface BridgeDef {
+  x: number;
+  z: number;
+  rot: number;
+  halfSpan: number;
+  halfWidth: number;
+  baseY: number;
+}
+interface FallingTree {
+  obj: THREE.Object3D;
+  t: number;
+  dur: number;
+  fallAxis: THREE.Vector3;
+  dirX: number;
+  dirZ: number;
+  prevAng: number;
+  impacted: boolean;
+  regrow: Regrow;
+}
+interface BouncingLog {
+  obj: THREE.Group;
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+  spinX: number;
+  spinZ: number;
+  t: number;
+  bounces: number;
 }
 interface HouseDef {
   key: string;
@@ -131,6 +178,8 @@ interface Regrow {
   x: number;
   z: number;
   scale: number;
+  baseRotY: number;
+  stump?: THREE.Object3D;
   t: number;
   grow: number;
 }
@@ -179,13 +228,34 @@ export class World {
   private chests: ChestDef[] = [];
   private spots: Spot[] = [];
   private enemies: Enemy[] = [];
+  private bridges: BridgeDef[] = [];
   private holes: THREE.Object3D[] = [];
-  private falling: { obj: THREE.Object3D; t: number; regrow: Regrow }[] = [];
+  private falling: FallingTree[] = [];
+  private logs: BouncingLog[] = [];
   private regrow: Regrow[] = [];
   private gy = 0;
   private camYaw = 0;
-  private camElev = 0.8;
+  private camElev = 0.56;
+  private camDistNow = 9.4;
+  private baseFov = 50;
+  private shake = 0;
+  private hitStopT = 0;
+  private vx = 0;
+  private vz = 0;
+  private prevHeroYaw = 0;
+  private turnRate = 0;
+  private slopePitch = 0;
+  private skidding = false;
   private air = false;
+  private coyoteT = 0;
+  private jumpBufT = 0;
+  private climbing = false;
+  private climbSpeed = 0;
+  private climbTarget: Obstacle | null = null;
+  private climbCooldown = 0;
+  private climbSfxCd = 0;
+  private gliding = false;
+  private surface: SurfaceKind = 'grass';
   private peak = 0;
   private expl = new Uint8Array(GRID * GRID_Z);
   private explDirty = 0;
@@ -212,10 +282,25 @@ export class World {
   private companionAng = 0;
   private post!: PostFX;
   private grass!: Grass;
+  private water!: WaterSystem;
+  private wildlife!: WildlifeAndHorizon;
+  private sunDir = new THREE.Vector3(0.45, 0.72, 0.38).normalize();
+  private sunColNow = new THREE.Color(0xfff0d0);
+  private goldenColor = new THREE.Color(0xffb466);
+  private goldenSky = new THREE.Color(0xf6b984);
+  private cullDist = CULL;
+  private fogNear = 44;
+  private fogFar = 112;
   private motes!: THREE.Points;
   private skyDome!: THREE.Mesh;
+  private clouds!: THREE.Group;
   private shafts!: THREE.Group;
-  private skyU = { time: { value: 0 }, horizon: { value: new THREE.Color() }, zenith: { value: new THREE.Color() } };
+  private skyU = {
+    time: { value: 0 },
+    horizon: { value: new THREE.Color() },
+    zenith: { value: new THREE.Color() },
+    sunDir: { value: new THREE.Vector3(0.45, 0.72, 0.38).normalize() },
+  };
   private moteBase = new Float32Array(150 * 3);
 
   constructor(canvas: HTMLCanvasElement, private input: InputState) {
@@ -223,21 +308,43 @@ export class World {
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    // Echter physikalischer Sonnen-Himmel als Umgebungslicht (PMREM) statt grauer Studio-Box!
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.35;
+    const envScene = new THREE.Scene();
+    const envSky = new Sky();
+    envSky.scale.setScalar(100);
+    const skyUniforms = envSky.material.uniforms;
+    skyUniforms.turbidity.value = 4.5;
+    skyUniforms.rayleigh.value = 1.6;
+    skyUniforms.mieCoefficient.value = 0.005;
+    skyUniforms.mieDirectionalG.value = 0.82;
+    skyUniforms.sunPosition.value.set(10, 18, 8).normalize().multiplyScalar(50);
+    envScene.add(envSky);
+    // Warm-grüne Boden-Halbkugel für realistisches indirektes Bodenlicht
+    const envGround = new THREE.Mesh(
+      new THREE.SphereGeometry(80, 16, 8, 0, Math.PI * 2, Math.PI * 0.5, Math.PI * 0.5),
+      new THREE.MeshBasicMaterial({ color: 0x5d7a46, side: THREE.BackSide }),
+    );
+    envScene.add(envGround);
+    this.scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+    this.scene.environmentIntensity = 0.52;
+    pmrem.dispose();
+
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.0;
-    this.scene.fog = new THREE.Fog(0xbfe8ff, 28, 62);
+    this.renderer.toneMappingExposure = 1.02;
+    this.scene.fog = new THREE.Fog(0x9cd0f2, 44, 112);
     this.scene.background = this.skyColor;
 
-    this.sun = new THREE.DirectionalLight(0xfff0d0, 2.2);
+    const mobile = isMobileOrTablet();
+    this.sun = new THREE.DirectionalLight(0xfff0d0, 2.55);
     this.sun.castShadow = true;
-    this.sun.shadow.mapSize.set(4096, 4096);
-    this.sun.shadow.bias = -0.0004;
+    const shadowSize = mobile ? 1024 : 2048;
+    const shadowSpan = mobile ? 22 : 30;
+    this.sun.shadow.mapSize.set(shadowSize, shadowSize);
+    this.sun.shadow.bias = -0.0005;
     this.sun.shadow.normalBias = 0.04;
-    Object.assign(this.sun.shadow.camera, { left: -26, right: 26, top: 26, bottom: -26, far: 70 });
-    this.hemi = new THREE.HemisphereLight(0xcfeaff, 0x8aa874, 0.6);
+    Object.assign(this.sun.shadow.camera, { left: -shadowSpan, right: shadowSpan, top: shadowSpan, bottom: -shadowSpan, far: 76 });
+    this.hemi = new THREE.HemisphereLight(0xbce0ff, 0x62784c, 0.72);
     this.scene.add(this.sun, this.sun.target, this.hemi);
     this.scene.add(this.worldGroup, this.builtGroup, this.holeGroup, this.interiorGroup);
     this.interiorGroup.visible = false;
@@ -250,17 +357,42 @@ export class World {
 
     this.buildMotes();
     this.buildSky();
+    this.buildClouds();
     this.buildShafts();
+    this.water = new WaterSystem();
+    this.scene.add(this.water.group);
+    this.wildlife = new WildlifeAndHorizon(mobile);
+    this.scene.add(this.wildlife.group);
     this.grass = new Grass(heightAt, (x, z, out) => {
       blend(x, z, (op) => new THREE.Color(THEMES[op].ground), out, 14);
-      out.multiplyScalar(1.3);
+      out.multiplyScalar(1.22);
     }, (x, z) => {
       let m = Math.hypot(x, z) - 11;
       for (const op of OPS) { const c = BIOME_CENTER[op]; m = Math.min(m, Math.hypot(x - c.x, z - c.z) - 11); }
+      for (const p of PONDS) {
+        const pd = Math.hypot((x - p.x) / p.rx, (z - p.z) / p.rz);
+        m = Math.min(m, (pd - 1.12) * Math.min(p.rx, p.rz));
+      }
       return m;
     });
     this.scene.add(this.grass.mesh);
     this.post = new PostFX(this.renderer, this.scene, this.camera);
+    const applyPerfProfile = (q: 'low' | 'med' | 'high', isMob: boolean) => {
+      this.grass.setProfile(q, isMob);
+      this.cullDist = isMob || q === 'low' ? 60 : CULL;
+      this.fogNear = isMob || q === 'low' ? 32 : 44;
+      this.fogFar = isMob || q === 'low' ? 78 : 112;
+    };
+    this.post.onQualityChange = applyPerfProfile;
+    applyPerfProfile(this.post.quality, this.post.mobile);
+    preloadModels();
+    onModelsReady(() => {
+      this.setAvatar(this.heroAvatar, true);
+      if (this.profile) {
+        this.setTool(this.profile.tool);
+        applyOutfit(this.hero, this.profile.outfit);
+      }
+    });
     addEventListener('resize', () => this.resize());
     this.resize();
     this.renderer.setAnimationLoop(() => this.frame());
@@ -289,27 +421,79 @@ export class World {
       depthWrite: false,
       fog: false,
       vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `uniform vec3 horizon; uniform vec3 zenith; uniform float time; varying vec3 vP;
+      fragmentShader: `uniform vec3 horizon; uniform vec3 zenith; uniform vec3 sunDir; uniform float time; varying vec3 vP;
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
-        float fbm(vec2 p){ float a = 0.5, v = 0.0; for(int i=0;i<4;i++){ v += a*noise(p); p *= 2.03; a *= 0.5; } return v; }
+        float fbm(vec2 p){ float a = 0.5, v = 0.0; for(int i=0;i<5;i++){ v += a*noise(p); p *= 2.04; a *= 0.5; } return v; }
         void main(){
           vec3 d = normalize(vP);
           float h = clamp(d.y, 0.0, 1.0);
-          vec3 col = mix(horizon, zenith, pow(h, 0.55));
-          vec2 uv = d.xz / (d.y + 0.35) * 1.6 + vec2(time * 0.012, 0.0);
-          float c = smoothstep(0.52, 0.78, fbm(uv));
-          float fade = smoothstep(0.04, 0.3, d.y);
-          vec3 cloud = mix(vec3(1.0), horizon * 0.9 + 0.1, 0.25);
-          col = mix(col, cloud, c * fade * 0.85);
+          // Atmosphärischer BotW-Himmelsverlauf mit warmem Horizont-Dunst
+          vec3 col = mix(horizon, zenith, pow(h, 0.52));
+          float haze = pow(1.0 - h, 4.0);
+          col = mix(col, mix(horizon, vec3(1.0, 0.96, 0.88), 0.35), haze * 0.55);
+
+          // Warme Sonne & weiche Korona
+          float sunAmt = max(0.0, dot(d, normalize(sunDir)));
+          col += vec3(1.0, 0.92, 0.72) * pow(sunAmt, 14.0) * 0.42;
+          col += vec3(1.0, 0.98, 0.90) * smoothstep(0.9965, 0.9992, sunAmt) * 1.4;
+
+          // Zarte hohe Schleierwolken am fernen Himmel
+          vec2 uv = d.xz / (d.y + 0.32) * 1.4 + vec2(time * 0.008, time * 0.003);
+          float c = smoothstep(0.54, 0.82, fbm(uv));
+          float fade = smoothstep(0.04, 0.28, d.y);
+          vec3 cloudLit = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.85), pow(sunAmt, 3.0) * 0.5);
+          col = mix(col, cloudLit, c * fade * 0.65);
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
-    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(90, 24, 12), mat);
+    this.skyDome = new THREE.Mesh(new THREE.SphereGeometry(140, 28, 16), mat);
     this.skyDome.renderOrder = -1;
     this.skyDome.frustumCulled = false;
     this.scene.add(this.skyDome);
+  }
+
+  /** Voluminöse, weich schattierte 3D-Kumuluswolken (Studio-Ghibli-/BotW-Himmel). */
+  private buildClouds(): void {
+    this.clouds = new THREE.Group();
+    const rng = seeded(888);
+    const puffGeo = new THREE.IcosahedronGeometry(1, 2);
+    const pos = puffGeo.attributes.position;
+    const cols = new Float32Array(pos.count * 3);
+    for (let i = 0; i < pos.count; i++) {
+      // Oben strahlend sonnenweiß, unten weich himmelblau schattiert!
+      const t = pos.getY(i) * 0.5 + 0.5;
+      cols[i * 3] = 0.78 + 0.22 * t;
+      cols[i * 3 + 1] = 0.86 + 0.14 * t;
+      cols[i * 3 + 2] = 0.96 + 0.04 * t;
+    }
+    puffGeo.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    const mat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      opacity: 0.92,
+      fog: false,
+      depthWrite: false,
+    });
+
+    for (let i = 0; i < 16; i++) {
+      const grp = new THREE.Group();
+      const ang = (i / 16) * Math.PI * 2 + rng() * 0.4;
+      const dist = 48 + rng() * 58;
+      const y = 26 + rng() * 14;
+      const puffs = 4 + Math.floor(rng() * 4);
+      for (let p = 0; p < puffs; p++) {
+        const m = new THREE.Mesh(puffGeo, mat);
+        const r = (2.8 + rng() * 3.4) * (1 - Math.abs(p - puffs * 0.5) / puffs * 0.35);
+        m.scale.set(r * 1.45, r * 0.72, r * 1.15);
+        m.position.set((p - puffs * 0.5) * 3.2 + (rng() - 0.5) * 2.0, (rng() - 0.4) * 1.4, (rng() - 0.5) * 2.6);
+        grp.add(m);
+      }
+      grp.userData = { ox: Math.cos(ang) * dist, oz: Math.sin(ang) * dist, y, speed: 0.45 + rng() * 0.55 };
+      this.clouds.add(grp);
+    }
+    this.scene.add(this.clouds);
   }
 
   private buildShafts(): void {
@@ -350,6 +534,15 @@ export class World {
     this.skyU.time.value = this.t;
     this.skyU.horizon.value.copy(this.skyColor);
     this.skyU.zenith.value.copy(this.skyColor).multiply(SKY_TINT);
+    if (this.clouds) {
+      this.clouds.visible = !this.inside;
+      const cx = this.camera.position.x, cz = this.camera.position.z;
+      for (const c of this.clouds.children) {
+        const u = c.userData as { ox: number; oz: number; y: number; speed: number };
+        const drift = ((u.ox + this.t * u.speed + 110) % 220) - 110;
+        c.position.set(cx + drift, u.y, cz + u.oz);
+      }
+    }
   }
 
   private updateMotes(): void {
@@ -374,7 +567,8 @@ export class World {
     this.renderer.setSize(w, h, false);
     this.post?.resize(w, h);
     this.camera.aspect = w / h;
-    this.camera.fov = w < h ? 50 + (1 - w / h) * 45 : 50;
+    this.baseFov = w < h ? 50 + (1 - w / h) * 45 : 50;
+    this.camera.fov = this.baseFov;
     this.camera.updateProjectionMatrix();
   }
 
@@ -409,10 +603,19 @@ export class World {
     geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
     geo.computeVertexNormals();
     const tex = groundTexture();
-    tex.repeat.set(size / 5, depth / 5);
-    const bump = groundBump();
-    bump.repeat.set(size / 5, depth / 5);
-    const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, map: tex, bumpMap: bump, bumpScale: 2.2, roughness: 1, metalness: 0 }));
+    tex.repeat.set(size / 5.5, depth / 5.5);
+    const norm = groundNormal();
+    norm.repeat.set(size / 5.5, depth / 5.5);
+    const groundMat = new THREE.MeshStandardMaterial({
+      vertexColors: true,
+      map: tex,
+      normalMap: norm,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughness: 0.96,
+      metalness: 0,
+    });
+    applyTerrainBotwShader(groundMat, rockTexture());
+    const ground = new THREE.Mesh(geo, groundMat);
     ground.receiveShadow = true;
     g.add(ground);
 
@@ -447,6 +650,7 @@ export class World {
 
     this.buildPlaza();
     for (const op of OPS) this.buildBiome(op);
+    this.buildLandmarks();
     this.buildBorder();
     for (const st of portalStations()) this.buildPortal(st);
     this.addStationRing(DOG_STATION);
@@ -484,7 +688,7 @@ export class World {
     }
   }
 
-  private addDecor(obj: THREE.Object3D, x: number, z: number, scale = 1, r = 0, h = 99, kind?: 'tree' | 'cactus' | 'solid', rot = 0): Obstacle | null {
+  private addDecor(obj: THREE.Object3D, x: number, z: number, scale = 1, r = 0, h = 99, kind?: 'tree' | 'cactus' | 'solid' | 'tower', rot = 0): Obstacle | null {
     obj.position.set(x, heightAt(x, z), z);
     obj.scale.setScalar(scale);
     obj.rotation.y = rot;
@@ -497,9 +701,75 @@ export class World {
       const top = new THREE.Box3().setFromObject(obj).max.y - obj.position.y;
       if (top > 0.05) h = top * 0.92;
     }
-    const o: Obstacle = { x, z, r: r * scale, h, kind: kind ?? 'solid', obj };
+    const o: Obstacle = {
+      x,
+      z,
+      r: r * scale,
+      h,
+      kind: kind ?? 'solid',
+      obj,
+      climbable: kind === 'tower',
+      hp: kind === 'tree' ? 3 : kind === 'cactus' ? 2 : undefined,
+      maxHp: kind === 'tree' ? 3 : kind === 'cactus' ? 2 : undefined,
+    };
     this.obstacles.push(o);
     return o;
+  }
+
+  /** BotW-Sightline-Landmarks: Aussichtstürme zum Klettern & Gleiten, bemooste Ruinenbögen & begehbare Holzbrücken. */
+  private buildLandmarks(): void {
+    // 1. Begehbare gewölbte Holzbrücken über den Teichen
+    const bridgeDefs: Array<{ x: number; z: number; rot: number }> = [
+      { x: -14.5, z: 3.5, rot: 0.12 },   // Marktplatz-Weiher West
+      { x: 15.0, z: 2.5, rot: -0.18 },   // Marktplatz-Teich Ost
+      { x: -16.0, z: -45.0, rot: 0.35 }, // Waldsee (Plus-Wald)
+      { x: 16.0, z: 45.0, rot: -0.30 },  // Zauberlagune (Geteilt-Sumpf)
+    ];
+    for (const bd of bridgeDefs) {
+      const br = createWoodBridge();
+      const baseY = heightAt(bd.x, bd.z) + 0.44;
+      br.position.set(bd.x, baseY, bd.z);
+      br.rotation.y = bd.rot;
+      this.worldGroup.add(br);
+      this.decor.push({ obj: br, x: bd.x, z: bd.z });
+      this.bridges.push({ x: bd.x, z: bd.z, rot: bd.rot, halfSpan: 3.8, halfWidth: 1.35, baseY });
+    }
+
+    // 2. Kletterbare BotW-Aussichtstürme (Plattform auf +3.65m — ideal zum Klettern & Gleitschirm-Absprung!)
+    const towerDefs: Array<{ x: number; z: number; rot: number }> = [
+      { x: -11.5, z: -15.5, rot: 0.45 }, // Marktplatz-Aussichtsturm (sofort sichtbar!)
+      { x: -44.0, z: -18.0, rot: -0.7 }, // Plus-Wald Wachturm
+      { x: 42.0, z: -38.0, rot: 2.4 },   // Minus-Berge Gipfelturm
+      { x: -38.0, z: 44.0, rot: -2.2 },  // Mal-Wüste Wachturm
+      { x: 42.0, z: 38.0, rot: 0.8 },    // Teil-Sümpfe Aussichtsturm
+    ];
+    for (const td of towerDefs) {
+      const tw = createLookoutTower();
+      this.addDecor(tw, td.x, td.z, 1.0, 1.55, 3.65, 'tower', td.rot);
+    }
+
+    // 3. Verwitterte bemooste Ruinenbögen über den Ausfallstraßen (freie Durchfahrt durch die Mitte!)
+    const archDefs: Array<{ x: number; z: number; rot: number }> = [
+      { x: -10.6, z: -10.6, rot: Math.PI * 0.25 },
+      { x: 10.6, z: -10.6, rot: -Math.PI * 0.25 },
+      { x: -10.6, z: 10.6, rot: -Math.PI * 0.25 },
+      { x: 10.6, z: 10.6, rot: Math.PI * 0.25 },
+      { x: 0, z: -21.5, rot: 0 },
+    ];
+    for (const ad of archDefs) {
+      const arch = createRuinArch();
+      this.addDecor(arch, ad.x, ad.z, 1.0, 0, 99, undefined, ad.rot);
+      const ca = Math.cos(ad.rot), sa = Math.sin(ad.rot);
+      for (const side of [-2.15, 2.15]) {
+        this.obstacles.push({
+          x: ad.x + ca * side,
+          z: ad.z - sa * side,
+          r: 0.62,
+          h: 4.5,
+          kind: 'solid',
+        });
+      }
+    }
   }
 
   private buildBorder(): void {
@@ -525,23 +795,35 @@ export class World {
   }
 
   private groundPatch(geo: THREE.BufferGeometry, color: number, edge?: Float32Array): THREE.Mesh {
+    // Saubere Weltkoordinaten-UVs direkt auf die Geometrie schreiben (für Albedo + Normal-Map auf Straßen & Plätzen!)
+    const pos = geo.attributes.position;
+    const uvs = new Float32Array(pos.count * 2);
+    for (let i = 0; i < pos.count; i++) {
+      uvs[i * 2] = pos.getX(i) * 0.24;
+      uvs[i * 2 + 1] = pos.getZ(i) * 0.24;
+    }
+    geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+
     const mat = toon(color);
     mat.side = THREE.DoubleSide;
     mat.map = pathTexture();
+    mat.normalMap = pathNormal();
+    mat.normalScale.set(0.95, 0.95);
+    mat.roughness = 0.88;
     if (edge) {
       geo.setAttribute('aEdge', new THREE.BufferAttribute(edge, 1));
       mat.transparent = true;
       mat.depthWrite = false;
+      mat.customProgramCacheKey = () => 'ground_patch_edge';
+      mat.onBeforeCompile = (sh) => {
+        sh.vertexShader = sh.vertexShader
+          .replace('#include <common>', '#include <common>\nattribute float aEdge;\nvarying float vEdge;')
+          .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = aEdge;');
+        sh.fragmentShader = sh.fragmentShader
+          .replace('#include <common>', '#include <common>\nvarying float vEdge;')
+          .replace('#include <map_fragment>', '#include <map_fragment>\ndiffuseColor.a *= smoothstep(0.0, 1.0, vEdge);');
+      };
     }
-    mat.onBeforeCompile = (sh) => {
-      sh.vertexShader = sh.vertexShader
-        .replace('#include <common>', '#include <common>\nattribute float aEdge;\nvarying float vEdge;\nvarying vec3 vWp;')
-        .replace('#include <begin_vertex>', '#include <begin_vertex>\nvEdge = aEdge;\nvWp = (modelMatrix * vec4(position, 1.0)).xyz;');
-      sh.fragmentShader = sh.fragmentShader
-        .replace('#include <common>', '#include <common>\nvarying float vEdge;\nvarying vec3 vWp;')
-        .replace('#include <map_fragment>', `diffuseColor *= texture2D(map, vWp.xz * 0.22);
-${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
-    };
     const m = new THREE.Mesh(geo, mat);
     m.receiveShadow = true;
     m.renderOrder = 1;
@@ -702,7 +984,11 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       const obj = createSlime(SLIME_COLORS[op]);
       obj.position.set(p.x, heightAt(p.x, p.z), p.z);
       g.add(obj);
-      this.enemies.push({ obj, op, x: p.x, z: p.z, hx: p.x, hz: p.z, tx: p.x, tz: p.z, wait: rng() * 2, hp: 2, dead: 0, kx: 0, kz: 0 });
+      this.enemies.push({
+        obj, op, x: p.x, z: p.z, hx: p.x, hz: p.z, tx: p.x, tz: p.z,
+        wait: rng() * 2, hp: 2, dead: 0, kx: 0, kz: 0,
+        flashT: 0, telegraph: 0, lungeT: 0, lungeDx: 0, lungeDz: 0, lungeCd: 0,
+      });
     }
   }
 
@@ -907,14 +1193,24 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
 
   // ---------------------------------------------------------------- Profil
 
-  private setAvatar(avatar: string): void {
-    if (this.heroAvatar === avatar) return;
+  private setAvatar(avatar: string, force = false): void {
+    if (!force && this.heroAvatar === avatar) return;
     this.heroAvatar = avatar;
     this.toolObj = null;
     for (const c of [...this.hero.children]) { this.hero.remove(c); disposeTree(c); }
     const fresh = createHero(avatar);
     for (const c of [...fresh.children]) this.hero.add(c);
     this.hero.userData = fresh.userData;
+    // Falls das realistische Blender-GLB für dieses Tier noch nicht geladen war, nachladen & nahtlos tauschen:
+    ensureAvatarModel(avatar).then((tpl) => {
+      if (!tpl || this.heroAvatar !== avatar) return;
+      if (this.hero.getObjectByName('slot_tunic_body')) return;
+      this.setAvatar(avatar, true);
+      if (this.profile) {
+        this.setTool(this.profile.tool);
+        applyOutfit(this.hero, this.profile.outfit);
+      }
+    });
   }
 
   setProfile(p: Profile): void {
@@ -1032,7 +1328,14 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       this.camYaw = 0;
     }
     this.vy = 0;
+    this.vx = 0;
+    this.vz = 0;
     this.air = false;
+    this.climbing = false;
+    this.climbTarget = null;
+    this.gliding = false;
+    this.coyoteT = 0;
+    this.jumpBufT = 0;
     this.snapCamera = true;
     this.cancelPlacing();
     this.armed.clear();
@@ -1049,18 +1352,69 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   command(c: Cmd): void {
     if (this.paused) return;
     if (c === 'jump') {
-      if (!this.air) {
-        this.vy = JUMP_V;
-        this.peak = this.hero.position.y;
-        sfx('jump');
-        this.anim.onJump(this.hero.position);
-      }
+      this.handleJump();
     }
     else if (c === 'action') this.action();
     else if (c === 'pickup') this.pickupCmd();
     else if (c === 'rotate') { if (this.placing) { this.placing.ry += Math.PI / 2; } else this.onCommand(c); }
     else if (c.startsWith('tool:')) this.onCommand(c);
     else this.onCommand(c);
+  }
+
+  private addShake(amount: number): void {
+    this.shake = Math.min(0.45, Math.max(this.shake, amount));
+  }
+
+  /** Sprung, Kletter-Absprung, Gleitschirm-Steuerung & Jump-Buffering (Tastatur, Touch & Controller). */
+  private handleJump(): void {
+    const p = this.hero.position;
+    // 1. Vom Klettern kraftvoll nach oben/hinten abspringen
+    if (this.climbing) {
+      this.climbing = false;
+      this.climbTarget = null;
+      this.climbCooldown = 0.28;
+      this.air = true;
+      this.vy = JUMP_V * 0.94;
+      this.vx -= Math.sin(this.hero.rotation.y) * 2.2;
+      this.vz -= Math.cos(this.hero.rotation.y) * 2.2;
+      this.peak = p.y;
+      sfx('jump');
+      this.anim.onJump(p, this.surface);
+      return;
+    }
+    // 2. Gleitschirm im Flug einklappen (Sturzflug / schnelles Landen)
+    if (this.gliding) {
+      this.gliding = false;
+      return;
+    }
+    // 3. Normaler Sprung (inkl. Coyote-Time nach Kanten!)
+    if (!this.air || this.coyoteT > 0) {
+      this.executeJump();
+      return;
+    }
+    // 4. In der Luft: Korok-Blatt-Gleitschirm aufspannen!
+    const g = this.standHeight(p, this.gy);
+    if (!this.inside && p.y > g + 0.78 && this.vy < 3.6) {
+      this.gliding = true;
+      this.vy = Math.max(this.vy, -1.0);
+      this.peak = p.y;
+      sfx('glide');
+      this.anim.onGlideOpen(p);
+      return;
+    }
+    // 5. Kurz vor Bodenkontakt: Sprung puffern für ultra-direktes Spielgefühl
+    this.jumpBufT = 0.14;
+  }
+
+  private executeJump(): void {
+    const p = this.hero.position;
+    this.vy = JUMP_V;
+    this.air = true;
+    this.coyoteT = 0;
+    this.jumpBufT = 0;
+    this.peak = p.y;
+    sfx(this.surface === 'water' ? 'splash' : 'jump');
+    this.anim.onJump(p, this.surface);
   }
 
   private forward(d: number) {
@@ -1235,27 +1589,53 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     if (this.fireNear()) { this.onFire(); return; }
     const tool = this.profile.tool;
     if (!tool) return this.notice(de.notice.noTool);
-    this.anim.startAction(tool === 'sword' || tool === 'axe' ? tool : 'shovel', this.hero.position, this.hero.rotation.y);
-    if (tool !== 'shovel') sfx('swing');
-    if (tool === 'sword') this.hitEnemies();
-    else if (tool === 'axe') this.chop();
-    else this.dig();
+    if (this.climbing || this.gliding) return;
+    const { comboStep } = this.anim.startAction(tool === 'sword' || tool === 'axe' ? tool : 'shovel', this.hero.position, this.hero.rotation.y);
+    if (tool === 'sword') {
+      sfx(comboStep === 2 ? 'spin' : 'swing');
+      // Kleiner kraftvoller Ausfallschritt nach vorn beim Schwertschlag
+      const lunge = comboStep === 2 ? 3.2 : 2.2;
+      this.vx += Math.sin(this.hero.rotation.y) * lunge;
+      this.vz += Math.cos(this.hero.rotation.y) * lunge;
+      this.hitEnemies(comboStep);
+    } else if (tool === 'axe') {
+      sfx('swing');
+      this.chop();
+    } else {
+      this.dig();
+    }
   }
 
-  private hitEnemies(): void {
+  private hitEnemies(comboStep = 0): void {
     const p = this.hero.position;
     const f = this.forward(1);
     const fx = f.x - p.x, fz = f.z - p.z;
+    const isSpin = comboStep === 2;
+    const range = isSpin ? 3.3 : 2.55;
+    const dmg = isSpin ? 2 : 1;
+    let hitAny = false;
+
     for (const e of this.enemies) {
       if (e.dead > 0 || e.hp <= 0) continue;
       const dx = e.x - p.x, dz = e.z - p.z;
       const d = Math.hypot(dx, dz);
-      if (d > 2.4 || (dx * fx + dz * fz) / (d || 1) < -0.2) continue;
-      e.hp -= 1;
+      if (d > range) continue;
+      if (!isSpin && (dx * fx + dz * fz) / (d || 1) < -0.22) continue;
+
+      hitAny = true;
+      e.hp -= dmg;
+      e.flashT = 0.16;
+      e.telegraph = 0;
+      e.lungeT = 0;
       sfx('hit');
-      this.anim.spawnSparks(e.x, heightAt(e.x, e.z), e.z, e.hp <= 0 ? 0x66ff99 : 0xffe46b, e.hp <= 0 ? 16 : 9);
-      e.kx = (dx / (d || 1)) * 6;
-      e.kz = (dz / (d || 1)) * 6;
+      const ey = heightAt(e.x, e.z);
+      this.anim.spawnSparks(e.x, ey, e.z, isSpin ? 0xffe46b : 0xffffff, isSpin ? 14 : 9);
+      this.anim.spawnGelBurst(e.x, ey, e.z, SLIME_COLORS[e.op], e.hp <= 0 ? 18 : 7);
+
+      const kb = isSpin ? 10.5 : 6.8;
+      e.kx = (dx / (d || 1)) * kb;
+      e.kz = (dz / (d || 1)) * kb;
+
       if (e.hp <= 0) {
         e.dead = 25;
         e.obj.visible = false;
@@ -1265,6 +1645,13 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         this.notice(de.notice.slimeDown(2));
         this.onChange();
       }
+    }
+
+    if (hitAny) {
+      this.hitStopT = isSpin ? 0.058 : 0.044;
+      this.addShake(isSpin ? 0.22 : 0.12);
+    } else if (isSpin) {
+      this.addShake(0.08);
     }
   }
 
@@ -1278,26 +1665,110 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       this.addBuilt(wood);
       this.anim.spawnSparks(wood.x, heightAt(wood.x, wood.z), wood.z, 0xff7722, 18);
       sfx('ignite');
+      this.addShake(0.10);
       this.notice(de.notice.fireLit);
       this.onChange();
       return;
     }
     const p = this.hero.position;
     let best: Obstacle | null = null;
-    let bd = 2.6;
+    let bd = 2.65;
     for (const o of this.obstacles) {
       if ((o.kind !== 'tree' && o.kind !== 'cactus') || !o.obj) continue;
       const d = Math.hypot(o.x - p.x, o.z - p.z) - o.r;
       if (d < bd) { bd = d; best = o; }
     }
     if (!best?.obj) return this.notice(de.notice.noTree);
+
+    // Richtung vom Helden weg (für realistisches Wackeln & Umfallen!)
+    const dx = best.x - p.x, dz = best.z - p.z;
+    const len = Math.hypot(dx, dz) || 1;
+    const dirX = dx / len, dirZ = dz / len;
+    const by = heightAt(best.x, best.z);
+    const isCactus = best.kind === 'cactus';
+
+    best.hp = (best.hp ?? (isCactus ? 2 : 3)) - 1;
+    best.shakeT = 0.44;
+    best.shakeDx = dirX;
+    best.shakeDz = dirZ;
+
+    sfx('chop');
+    this.hitStopT = 0.042;
+    this.addShake(best.hp <= 0 ? 0.18 : 0.10);
+    this.anim.spawnWoodChips(best.x, by, best.z, isCactus, best.hp <= 0 ? 16 : 10);
+    if (!isCactus) {
+      this.anim.spawnCanopyLeaves(best.x, by, best.z, biomeAt(best.x, best.z) === 'sub', best.hp <= 0 ? 15 : 9);
+    }
+
+    // Noch nicht gefällt → Baum bebt & verliert Blätter (echtes 3-Schlag-BotW-Gefühl!)
+    if (best.hp > 0) return;
+
+    // Finaler Schlag → Baum fällt direkt vom Helden weg & hinterlässt einen echten Baumstumpf!
+    best.hp = best.maxHp ?? (isCactus ? 2 : 3);
+    best.shakeT = 0;
     this.obstacles.splice(this.obstacles.indexOf(best), 1);
     this.decor = this.decor.filter((d) => d.obj !== best!.obj);
-    const regrow: Regrow = { obj: best.obj, o: best, x: best.x, z: best.z, scale: best.obj.scale.x, t: 90, grow: 0 };
-    this.falling.push({ obj: best.obj, t: 0, regrow });
-    this.anim.spawnWoodChips(best.x, heightAt(best.x, best.z), best.z, best.kind === 'cactus');
-    sfx('chop');
-    setTimeout(() => sfx('treefall'), 250);
+
+    let stump: THREE.Object3D | undefined;
+    if (!isCactus) {
+      stump = createTreeStump();
+      stump.position.set(best.x, by - 0.02, best.z);
+      stump.scale.setScalar(Math.max(0.75, best.obj.scale.x * 0.92));
+      stump.rotation.y = best.obj.rotation.y;
+      this.worldGroup.add(stump);
+    }
+
+    const regrow: Regrow = {
+      obj: best.obj,
+      o: best,
+      x: best.x,
+      z: best.z,
+      scale: best.obj.scale.x,
+      baseRotY: best.obj.rotation.y,
+      stump,
+      t: 90,
+      grow: 0,
+    };
+    // Kippachse = Up × Fallrichtung (damit der Stamm genau in (dirX, dirZ) kippt!)
+    const fallAxis = new THREE.Vector3(dirZ, 0, -dirX).normalize();
+    this.falling.push({
+      obj: best.obj,
+      t: 0,
+      dur: 0.78,
+      fallAxis,
+      dirX,
+      dirZ,
+      prevAng: 0,
+      impacted: false,
+      regrow,
+    });
+
+    // Zwei physikalisch hüpfende Holzscheite spawnen (bei Bäumen)
+    if (!isCactus) {
+      for (let i = 0; i < 2; i++) {
+        const log = createWoodLog();
+        const side = i === 0 ? 1 : -1;
+        const sx = best.x + dirX * 0.55 - dirZ * side * 0.35;
+        const sz = best.z + dirZ * 0.55 + dirX * side * 0.35;
+        const sy = by + 0.8 + i * 0.25;
+        log.position.set(sx, sy, sz);
+        log.rotation.y = Math.atan2(dirX, dirZ) + side * 0.6;
+        this.worldGroup.add(log);
+        this.logs.push({
+          obj: log,
+          x: sx, y: sy, z: sz,
+          vx: dirX * (1.8 + i * 0.6) - dirZ * side * 1.4,
+          vy: 4.2 + i * 0.9,
+          vz: dirZ * (1.8 + i * 0.6) + dirX * side * 1.4,
+          spinX: (i === 0 ? 1 : -1) * 5.2,
+          spinZ: side * 4.4,
+          t: 0,
+          bounces: 0,
+        });
+      }
+    }
+
+    setTimeout(() => sfx('treefall'), 120);
     addItem(this.profile.inventory, 'wood', 2);
     this.notice(de.notice.wood(2));
     this.onChange();
@@ -1371,7 +1842,12 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   // ---------------------------------------------------------------- Frame
 
   frame(): void {
-    const dt = Math.min(this.clock.getDelta(), 0.05);
+    const rawDt = Math.min(this.clock.getDelta(), 0.05);
+    let dt = rawDt;
+    if (this.hitStopT > 0) {
+      this.hitStopT = Math.max(0, this.hitStopT - rawDt);
+      dt = rawDt * 0.08;
+    }
     this.t += dt;
     this.frameNo++;
     const hero = this.hero;
@@ -1380,41 +1856,191 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     let speedRatio = 1;
     const int = this.current();
 
+    this.climbCooldown = Math.max(0, this.climbCooldown - rawDt);
+    this.climbSfxCd = Math.max(0, this.climbSfxCd - rawDt);
+    this.jumpBufT = Math.max(0, this.jumpBufT - rawDt);
+    this.coyoteT = Math.max(0, this.coyoteT - rawDt);
+
     if (!this.paused && this.profile) {
       const { x, y, run } = this.input;
       if (!this.inside) {
-        this.camYaw -= this.input.lookX * dt * 2.4;
-        this.camElev = Math.min(1.35, Math.max(-0.15, this.camElev + this.input.lookY * dt * 1.6));
+        this.camYaw -= this.input.lookX * rawDt * 2.4;
+        this.camElev = Math.min(1.25, Math.max(0.06, this.camElev + this.input.lookY * rawDt * 1.6));
       }
       const mx = x;
       const len = Math.hypot(mx, y);
-      const kx = this.knock.x, kz = this.knock.z;
-      if (len > 0.05 || kx || kz) {
-        const yaw = this.inside ? 0 : this.camYaw;
-        const sy = Math.sin(yaw), cy = Math.cos(yaw), nx = mx / Math.max(len, 1), ny = y / Math.max(len, 1);
-        const ux = len > 0.05 ? nx * cy - ny * sy : 0;
-        const uz = len > 0.05 ? -nx * sy - ny * cy : 0;
-        // bergauf geht es langsamer (Klettern)
-        const up = this.inside ? 0 : Math.max(0, (heightAt(p.x + ux * 0.3, p.z + uz * 0.3) - this.gy) / 0.3);
-        const slope = Math.max(0.45, 1 - 0.55 * up);
-        speedRatio = Math.min(len, 1) * slope;
-        const speed = (run ? RUN : WALK) * speedRatio;
-        const vx = ux * speed * dt + kx * dt;
-        const vz = uz * speed * dt + kz * dt;
-        this.tryMove(p, vx, vz);
-        this.knock.x *= 0.88;
-        this.knock.z *= 0.88;
-        if (Math.abs(this.knock.x) < 0.1) this.knock.x = 0;
-        if (Math.abs(this.knock.z) < 0.1) this.knock.z = 0;
-        this.collide(p);
-        if (len > 0.05) {
+      const yaw = this.inside ? 0 : this.camYaw;
+      const sy = Math.sin(yaw), cy = Math.cos(yaw), nx = mx / Math.max(len, 1), ny = y / Math.max(len, 1);
+      const ux = len > 0.05 ? nx * cy - ny * sy : 0;
+      const uz = len > 0.05 ? -nx * sy - ny * cy : 0;
+
+      // Aktuellen Untergrund bestimmen (Wasser / Schnee / Sand / Stein / Gras)
+      this.surface = this.surfaceAt(p.x, p.z, p.y);
+      this.climbSpeed = 0;
+      this.skidding = false;
+
+      if (this.climbing && !this.inside) {
+        // ---- BotW KLETTER-MODUS (Steilhang oder Aussichtsturm) ----
+        this.vx = 0;
+        this.vz = 0;
+        this.vy = 0;
+        this.air = false;
+        this.gliding = false;
+        if (this.climbTarget) {
+          const o = this.climbTarget;
+          const base = heightAt(o.x, o.z);
+          const toX = o.x - p.x, toZ = o.z - p.z;
+          const dist = Math.hypot(toX, toZ) || 1;
+          const dirX = toX / dist, dirZ = toZ / dist;
+          const wantYaw = Math.atan2(dirX, dirZ);
+          let dyaw = wantYaw - hero.rotation.y;
+          dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
+          hero.rotation.y += dyaw * Math.min(1, dt * 14);
+          // Vorwärts = hochklettern, rückwärts = abklettern / loslassen, seitlich = um Turm herumklettern
+          const fwd = ux * dirX + uz * dirZ;
+          const side = ux * (-dirZ) + uz * dirX;
+          if (Math.abs(fwd) > 0.1 || Math.abs(side) > 0.1) {
+            this.climbSpeed = Math.hypot(fwd, side);
+            p.y += fwd * 3.4 * dt;
+            if (Math.abs(side) > 0.1) {
+              const ang = Math.atan2(p.z - o.z, p.x - o.x) - (side * 2.2 * dt) / (o.r + HERO_R);
+              p.x = o.x + Math.cos(ang) * (o.r + HERO_R + 0.02);
+              p.z = o.z + Math.sin(ang) * (o.r + HERO_R + 0.02);
+            }
+            if (this.climbSfxCd <= 0) { sfx('climb'); this.climbSfxCd = 0.28; }
+          }
+          // Oben angekommen → automatisch elegant hochziehen (Mantle auf die Plattform!)
+          if (p.y >= base + o.h - 0.18) {
+            this.climbing = false;
+            this.climbTarget = null;
+            this.climbCooldown = 0.35;
+            p.y = base + o.h + 0.05;
+            p.x += dirX * 0.72;
+            p.z += dirZ * 0.72;
+            this.peak = p.y;
+            sfx('jump');
+            this.anim.onMantle(p);
+          } else if (p.y <= base + 0.05 && fwd < -0.2) {
+            this.climbing = false;
+            this.climbTarget = null;
+            this.climbCooldown = 0.3;
+          }
+        } else {
+          // Steile Geländeklippe erklimmen
+          const fx = Math.sin(hero.rotation.y), fz = Math.cos(hero.rotation.y);
+          const fwd = ux * fx + uz * fz;
+          const side = ux * (-fz) + uz * fx;
+          if (fwd < -0.35) {
+            // Nach unten/hinten drücken → loslassen
+            this.climbing = false;
+            this.climbCooldown = 0.25;
+            this.air = true;
+            this.vy = 0;
+          } else if (len > 0.1) {
+            this.climbSpeed = Math.min(1, len);
+            p.y += Math.max(0.2, fwd) * 3.1 * dt;
+            p.x += (fx * Math.max(0, fwd) * 0.95 - fz * side * 1.4) * dt;
+            p.z += (fz * Math.max(0, fwd) * 0.95 + fx * side * 1.4) * dt;
+            const gNow = heightAt(p.x, p.z);
+            if (p.y < gNow) p.y = gNow;
+            if (this.climbSfxCd <= 0) { sfx('climb'); this.climbSfxCd = 0.28; }
+            // Klippenkante erreicht → Mantle-Schwung nach oben!
+            const aheadH = heightAt(p.x + fx * 0.55, p.z + fz * 0.55);
+            if (aheadH - p.y <= 0.28) {
+              this.climbing = false;
+              this.climbCooldown = 0.35;
+              this.air = true;
+              this.vy = 3.2;
+              this.vx = fx * 3.4;
+              this.vz = fz * 3.4;
+              this.peak = p.y;
+              sfx('jump');
+              this.anim.onMantle(p);
+            }
+          }
+        }
+      } else {
+        // ---- REALISTISCHE BEWEGUNG MIT TRÄGHEIT, WATEN & GLEITSCHIRM ----
+        const up = this.inside ? 0 : Math.max(0, (heightAt(p.x + ux * 0.35, p.z + uz * 0.35) - this.gy) / 0.35);
+        const slope = this.gliding ? 1 : Math.max(0.48, 1 - 0.45 * up);
+        const wadeMul = !this.air && this.surface === 'water' ? 0.72 : 1.0;
+        const maxSpd = this.gliding ? 8.0 : (run ? RUN : WALK) * Math.min(len, 1) * slope * wadeMul;
+        const wantVx = len > 0.05 ? ux * maxSpd : 0;
+        const wantVz = len > 0.05 ? uz * maxSpd : 0;
+
+        // Brems-/Schlidder-Erkennung bei plötzlicher Kehrtwende im Lauf
+        const curSpd = Math.hypot(this.vx, this.vz);
+        if (!this.air && len > 0.4 && curSpd > 4.2 && (this.vx * ux + this.vz * uz) / curSpd < -0.35) {
+          this.skidding = true;
+        }
+
+        const accel = this.gliding ? 4.5 : this.air ? 6.2 : len > 0.05 ? 14.5 : 13.5;
+        const blendV = Math.min(1, dt * accel);
+        this.vx += (wantVx - this.vx) * blendV;
+        this.vz += (wantVz - this.vz) * blendV;
+        if (len <= 0.05 && Math.hypot(this.vx, this.vz) < 0.08) {
+          this.vx = 0;
+          this.vz = 0;
+        }
+
+        const kx = this.knock.x, kz = this.knock.z;
+        const mvx = (this.vx + kx) * dt;
+        const mvz = (this.vz + kz) * dt;
+        if (Math.hypot(mvx, mvz) > 1e-5) {
+          const blockedCliff = !this.tryMove(p, mvx, mvz);
+          // Automatisch an steile Felswände anklammern, wenn der Spieler aktiv dagegen läuft!
+          if (blockedCliff && !this.inside && !this.gliding && this.climbCooldown <= 0 && len > 0.32) {
+            this.climbing = true;
+            this.climbTarget = null;
+            this.air = false;
+            this.vy = 0;
+            const want = Math.atan2(ux, uz);
+            hero.rotation.y = want;
+            sfx('climb');
+          }
+          this.knock.x *= 0.88;
+          this.knock.z *= 0.88;
+          if (Math.abs(this.knock.x) < 0.1) this.knock.x = 0;
+          if (Math.abs(this.knock.z) < 0.1) this.knock.z = 0;
+          const hitClimb = this.collide(p, ux, uz, len > 0.32);
+          if (hitClimb && !this.inside && !this.gliding && this.climbCooldown <= 0) {
+            this.climbing = true;
+            this.climbTarget = hitClimb;
+            this.air = false;
+            this.vy = 0;
+            sfx('climb');
+          }
+        }
+
+        const actualSpd = Math.hypot(this.vx, this.vz);
+        if (actualSpd > 0.28) {
           moving = true;
+          speedRatio = Math.min(1.25, actualSpd / (run ? RUN : WALK));
+        }
+        if (len > 0.05) {
           const want = Math.atan2(ux, uz);
           let d = want - hero.rotation.y;
           d = Math.atan2(Math.sin(d), Math.cos(d));
-          hero.rotation.y += d * Math.min(1, dt * 18);
+          const turnK = this.gliding ? 4.8 : 15.5;
+          hero.rotation.y += d * Math.min(1, dt * turnK);
         }
       }
+
+      // Drehgeschwindigkeit (für Banking & Schweif-Trägheit) + Hangneigung berechnen
+      let yawDelta = hero.rotation.y - this.prevHeroYaw;
+      yawDelta = Math.atan2(Math.sin(yawDelta), Math.cos(yawDelta));
+      this.turnRate = rawDt > 1e-4 ? yawDelta / rawDt : 0;
+      this.prevHeroYaw = hero.rotation.y;
+
+      if (!this.inside && !this.air && !this.climbing) {
+        const fx = Math.sin(hero.rotation.y) * 0.45, fz = Math.cos(hero.rotation.y) * 0.45;
+        const hF = this.surfaceHeightAt(p.x + fx, p.z + fz);
+        const hB = this.surfaceHeightAt(p.x - fx, p.z - fz);
+        this.slopePitch = Math.atan2(hF - hB, 0.9);
+      } else {
+        this.slopePitch = 0;
+      }
+
       if (int) {
         const b = int.int.bounds;
         p.x = Math.min(b.x1, Math.max(b.x0, p.x));
@@ -1424,27 +2050,50 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         p.z = Math.min(Z1 - 0.6, Math.max(Z0 + 0.6, p.z));
       }
 
-      // Sprung, Fallen und Bodenfolgen
-      this.gy = heightAt(p.x, p.z);
-      const g = this.standHeight(p, this.gy);
-      if (this.vy > 0 || p.y > g + 0.3 || (this.air && p.y > g)) {
-        this.air = true;
-        this.peak = Math.max(this.peak, p.y);
-        this.vy -= GRAVITY * dt;
-        p.y += this.vy * dt;
-        if (p.y <= g && this.vy <= 0) {
-          const drop = this.peak - g;
+      // Sprung, Gleitschirm, Fallen und Bodenfolgen (übersprungen während Klettern)
+      this.gy = this.surfaceHeightAt(p.x, p.z);
+      if (!this.climbing) {
+        const g = this.standHeight(p, this.gy);
+        if (this.vy > 0 || p.y > g + 0.3 || (this.air && p.y > g)) {
+          if (!this.air) this.coyoteT = 0.14;
+          this.air = true;
+          if (this.gliding) {
+            // Sanftes BotW-Gleiten mit langsamem Sinken!
+            this.vy = Math.max(this.vy - GRAVITY * 0.22 * dt, -2.35);
+            this.peak = p.y; // Mit Gleitschirm nie Fall-Stolpern!
+          } else {
+            this.peak = Math.max(this.peak, p.y);
+            this.vy -= GRAVITY * dt;
+          }
+          p.y += this.vy * dt;
+          if (p.y <= g && this.vy <= 0) {
+            const drop = this.gliding ? 0.4 : this.peak - g;
+            const landSurf = this.surfaceAt(p.x, p.z, g);
+            p.y = g;
+            this.vy = 0;
+            this.air = false;
+            this.gliding = false;
+            this.coyoteT = 0.14;
+            this.anim.onLand(p, drop, landSurf);
+            if (drop > 3.2) {
+              this.addShake(0.24);
+              this.onNotice(de.notice.fell);
+            } else if (drop > 1.3) {
+              this.addShake(0.10);
+            }
+            if (landSurf === 'water') sfx('splash');
+            else if (drop > 0.5) sfx(drop > 2.6 ? 'thud' : 'land');
+            this.peak = g;
+            if (this.jumpBufT > 0) this.executeJump();
+          }
+        } else {
           p.y = g;
-          this.vy = 0;
-          this.air = false;
-          this.anim.onLand(p, drop);
-          if (drop > 2.5) this.onNotice(de.notice.fell);
-          if (drop > 0.5) sfx('land');
           this.peak = g;
+          this.air = false;
+          this.gliding = false;
+          this.coyoteT = 0.14;
+          if (this.jumpBufT > 0) this.executeJump();
         }
-      } else {
-        p.y = g;
-        this.peak = g;
       }
       this.revealMap(dt);
 
@@ -1454,21 +2103,53 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     }
 
     this.animate(dt, moving, speedRatio);
-    this.updateEnvironment(dt);
+    this.updateEnvironment(rawDt);
     this.updateContext();
-    this.post.render(dt);
+    this.post.render(rawDt);
   }
 
-  /** Bewegt den Helden; zu steile Hänge (Felswände) sind unpassierbar, an Kanten wird entlanggerutscht. */
-  private tryMove(p: THREE.Vector3, vx: number, vz: number): void {
+  /** Geländehöhe inkl. begehbarer Holzbrücken. */
+  private surfaceHeightAt(x: number, z: number): number {
+    let h = heightAt(x, z);
+    if (this.inside) return h;
+    for (const b of this.bridges) {
+      const dx = x - b.x, dz = z - b.z;
+      if (Math.abs(dx) > 4.6 || Math.abs(dz) > 4.6) continue;
+      const ca = Math.cos(b.rot), sa = Math.sin(b.rot);
+      const lx = dx * ca - dz * sa;
+      const lz = dx * sa + dz * ca;
+      if (Math.abs(lx) <= b.halfSpan + 0.3 && Math.abs(lz) <= b.halfWidth) {
+        const u = Math.min(1, Math.abs(lx) / b.halfSpan);
+        const bh = b.baseY + (1 - u * u) * 0.62 + 0.19;
+        if (bh > h) h = bh;
+      }
+    }
+    return h;
+  }
+
+  /** Erkennt den aktuellen Boden-Typ unter dem Helden für passende Schritt-Effekte. */
+  private surfaceAt(x: number, z: number, y: number): SurfaceKind {
+    if (this.inside) return 'stone';
+    const wy = waterSurfaceAt(x, z);
+    if (wy !== null && y <= wy + 0.12) return 'water';
+    if (Math.hypot(x, z) < 7.8) return 'stone';
+    const b = biomeAt(x, z);
+    if (b === 'sub') return 'snow';
+    if (b === 'mul') return 'sand';
+    return 'grass';
+  }
+
+  /** Bewegt den Helden; gibt false zurück, wenn eine steile kletterbare Klippe blockiert. */
+  private tryMove(p: THREE.Vector3, vx: number, vz: number): boolean {
     const L = Math.hypot(vx, vz);
-    if (L < 1e-6) return;
-    if (this.inside) { p.x += vx; p.z += vz; return; }
-    const dx = (vx / L) * 0.3, dz = (vz / L) * 0.3;
-    const ok = (nx: number, nz: number) => heightAt(nx + dx, nz + dz) - p.y <= 0.34;
-    if (ok(p.x + vx, p.z + vz)) { p.x += vx; p.z += vz; }
-    else if (Math.abs(vx) > 1e-6 && ok(p.x + vx, p.z)) p.x += vx;
-    else if (Math.abs(vz) > 1e-6 && ok(p.x, p.z + vz)) p.z += vz;
+    if (L < 1e-6) return true;
+    if (this.inside) { p.x += vx; p.z += vz; return true; }
+    const dx = (vx / L) * 0.34, dz = (vz / L) * 0.34;
+    const ok = (nx: number, nz: number) => this.surfaceHeightAt(nx + dx, nz + dz) - p.y <= 0.36;
+    if (ok(p.x + vx, p.z + vz)) { p.x += vx; p.z += vz; return true; }
+    if (Math.abs(vx) > 1e-6 && ok(p.x + vx, p.z)) { p.x += vx; return false; }
+    if (Math.abs(vz) > 1e-6 && ok(p.x, p.z + vz)) { p.z += vz; return false; }
+    return false;
   }
 
   /** Deckt Kartenfelder um den Helden auf. */
@@ -1499,34 +2180,77 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     }
   }
 
-  private collide(p: THREE.Vector3): void {
+  private collide(p: THREE.Vector3, pushX = 0, pushZ = 0, pushing = false): Obstacle | null {
     const list = this.active();
+    let climbHit: Obstacle | null = null;
     for (let pass = 0; pass < 2; pass++) {
       for (const o of list) {
-        if (p.y - this.gy > o.h - 0.05) continue;
+        const base = this.inside ? 0 : heightAt(o.x, o.z);
+        if (p.y - base > o.h - 0.12) continue;
         const dx = p.x - o.x, dz = p.z - o.z;
-        if (Math.abs(dx) > 4 || Math.abs(dz) > 4) continue;
+        if (Math.abs(dx) > 4.5 || Math.abs(dz) > 4.5) continue;
         const min = o.r + HERO_R;
         const d = Math.hypot(dx, dz);
         if (d < min) {
+          if (o.climbable && pushing && d > 1e-4) {
+            const toward = (-dx / d) * pushX + (-dz / d) * pushZ;
+            if (toward > 0.35 && p.y < base + o.h - 0.25) climbHit = o;
+          }
           if (d > 1e-4) { p.x = o.x + (dx / d) * min; p.z = o.z + (dz / d) * min; }
           else p.x = o.x + min;
         }
       }
     }
+    return climbHit;
   }
 
-  /** Niedrige Hindernisse (Steine, Zäune …) kann man erklimmen: Boden = Oberkante. */
+  /** Niedrige Hindernisse & kletterbare Aussichtstürme: Boden = Oberkante / Plattform. */
   private standHeight(p: THREE.Vector3, ground: number): number {
     let top = ground;
     for (const o of this.active()) {
-      if (o.h > 1.6 || o.kind === 'tree' || o.kind === 'cactus') continue;
+      const canStand = o.climbable || (o.h <= 1.6 && o.kind !== 'tree' && o.kind !== 'cactus');
+      if (!canStand) continue;
       if (Math.abs(p.x - o.x) > o.r + HERO_R || Math.abs(p.z - o.z) > o.r + HERO_R) continue;
-      if (Math.hypot(p.x - o.x, p.z - o.z) > o.r + HERO_R + 0.05) continue;
-      const t = ground + o.h;
-      if (p.y >= t - 0.35 && t > top) top = t;
+      if (Math.hypot(p.x - o.x, p.z - o.z) > o.r + HERO_R + 0.08) continue;
+      const base = this.inside ? 0 : heightAt(o.x, o.z);
+      const t = base + o.h;
+      if (p.y >= t - 0.45 && t > top) top = t;
     }
     return top;
+  }
+
+  /** Berechnet sanften Kopf-Look-At-Winkel zu nahen Koroks, Truhen oder Schleimen. */
+  private computeLookAt(): { yaw: number; pitch: number } {
+    if (this.inside || this.climbing || this.gliding) return { yaw: 0, pitch: 0 };
+    const p = this.hero.position;
+    let bestD = 8.5;
+    let tx = 0, ty = 0, tz = 0;
+    let found = false;
+
+    const consider = (x: number, y: number, z: number, weight = 1) => {
+      const d = Math.hypot(x - p.x, z - p.z) * weight;
+      if (d < bestD && d > 0.4) {
+        const ang = Math.atan2(x - p.x, z - p.z);
+        let rel = ang - this.hero.rotation.y;
+        rel = Math.atan2(Math.sin(rel), Math.cos(rel));
+        if (Math.abs(rel) < 1.15) {
+          bestD = d;
+          tx = x; ty = y; tz = z;
+          found = true;
+        }
+      }
+    };
+    for (const e of this.enemies) if (e.dead <= 0 && e.hp > 0) consider(e.x, heightAt(e.x, e.z) + 0.6, e.z, 0.78);
+    for (const k of this.koroks) if (k.visible) consider(k.position.x, k.position.y + 0.85, k.position.z, 0.9);
+    for (const c of this.chests) consider(c.x, heightAt(c.x, c.z) + 0.55, c.z, 1.0);
+    if (!found) return { yaw: 0, pitch: 0 };
+
+    const ang = Math.atan2(tx - p.x, tz - p.z);
+    let relYaw = ang - this.hero.rotation.y;
+    relYaw = Math.atan2(Math.sin(relYaw), Math.cos(relYaw));
+    const hd = Math.hypot(tx - p.x, tz - p.z) || 1;
+    const relPitch = -Math.atan2(ty - (p.y + 1.2), hd);
+    return { yaw: relYaw, pitch: relPitch };
   }
 
   private discoverAreas(p: THREE.Vector3): void {
@@ -1581,10 +2305,16 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
     for (const e of this.enemies) {
       if (e.dead > 0) {
         e.dead -= dt;
-        if (e.dead <= 0) { e.hp = 2; e.x = e.hx; e.z = e.hz; e.obj.visible = true; }
+        if (e.dead <= 0) {
+          e.hp = 2; e.x = e.hx; e.z = e.hz; e.obj.visible = true;
+          e.flashT = 0; e.telegraph = 0; e.lungeT = 0; e.lungeCd = 0;
+        }
         continue;
       }
       if (Math.abs(e.x - p.x) > 45 || Math.abs(e.z - p.z) > 45) continue;
+      e.flashT = Math.max(0, e.flashT - dt);
+      e.lungeCd = Math.max(0, e.lungeCd - dt);
+
       // Monster haben Angst vor Feuer: sie fliehen vor brennenden Lagerfeuern und greifen dort nicht an
       let scareFire: (typeof fires)[number] | null = null;
       let scareDist = FIRE_FLEE_R;
@@ -1594,13 +2324,40 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       }
       const dh = Math.hypot(p.x - e.x, p.z - e.z);
       let speed = 0;
+      let lungeArcY = 0;
+
       if (scareFire) {
+        e.telegraph = 0;
+        e.lungeT = 0;
         const fx = e.x - scareFire.x, fz = e.z - scareFire.z;
         const fl = Math.hypot(fx, fz) || 1;
         e.tx = scareFire.x + (fx / fl) * (FIRE_FLEE_R + 3);
         e.tz = scareFire.z + (fz / fl) * (FIRE_FLEE_R + 3);
         speed = 3.2;
-      } else if (dh < 7 && !this.paused && !heroSafe) {
+      } else if (e.lungeT > 0) {
+        // Sprungangriff nach Ankündigung!
+        e.lungeT = Math.max(0, e.lungeT - dt);
+        const u = 1 - e.lungeT / 0.34;
+        lungeArcY = Math.sin(u * Math.PI) * 0.72;
+        const nx = e.x + e.lungeDx * 6.8 * dt;
+        const nz = e.z + e.lungeDz * 6.8 * dt;
+        if (!fires.some((f) => Math.hypot(nx - f.x, nz - f.z) < FIRE_SAFE_R)) {
+          e.x = nx; e.z = nz;
+        }
+      } else if (e.telegraph > 0) {
+        // Sichtbares Ducken & Aufleuchten als faires Vorwarn-Signal vor dem Sprung!
+        e.telegraph -= dt;
+        e.obj.rotation.y = Math.atan2(p.x - e.x, p.z - e.z);
+        if (e.telegraph <= 0) {
+          const ld = Math.hypot(p.x - e.x, p.z - e.z) || 1;
+          e.lungeDx = (p.x - e.x) / ld;
+          e.lungeDz = (p.z - e.z) / ld;
+          e.lungeT = 0.34;
+          e.lungeCd = 1.6;
+        }
+      } else if (dh < 3.1 && !this.paused && !heroSafe && e.lungeCd <= 0 && !this.gliding) {
+        e.telegraph = 0.52;
+      } else if (dh < 7.5 && !this.paused && !heroSafe) {
         e.tx = p.x; e.tz = p.z;
         speed = 2.2;
       } else {
@@ -1612,29 +2369,62 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         }
         speed = 0.9;
       }
-      const dx = e.tx - e.x, dz = e.tz - e.z;
-      const d = Math.hypot(dx, dz);
-      if (d > 0.3) {
-        const nx = e.x + (dx / d) * speed * dt;
-        const nz = e.z + (dz / d) * speed * dt;
-        // Nicht aus Versehen in den Sicherheitsbereich eines Feuers laufen
-        if (scareFire || !fires.some((f) => Math.hypot(nx - f.x, nz - f.z) < FIRE_SAFE_R)) {
-          e.x = nx;
-          e.z = nz;
+      if (speed > 0) {
+        const dx = e.tx - e.x, dz = e.tz - e.z;
+        const d = Math.hypot(dx, dz);
+        if (d > 0.3) {
+          const nx = e.x + (dx / d) * speed * dt;
+          const nz = e.z + (dz / d) * speed * dt;
+          if (scareFire || !fires.some((f) => Math.hypot(nx - f.x, nz - f.z) < FIRE_SAFE_R)) {
+            e.x = nx;
+            e.z = nz;
+          }
+          e.obj.rotation.y = Math.atan2(dx, dz);
         }
-        e.obj.rotation.y = Math.atan2(dx, dz);
       }
       e.x += e.kx * dt; e.z += e.kz * dt;
       e.x = Math.min(X1 - 2, Math.max(X0 + 2, e.x));
       e.z = Math.min(Z1 - 2, Math.max(Z0 + 2, e.z));
       e.kx *= 0.85; e.kz *= 0.85;
-      e.obj.position.set(e.x, heightAt(e.x, e.z), e.z);
+      e.obj.position.set(e.x, heightAt(e.x, e.z) + lungeArcY, e.z);
       const b = e.obj.userData.body;
-      b.scale.y = scareFire
+      // Elastisches Squash & Stretch bei Telegraph, Sprung & Treffer!
+      let sy = scareFire
         ? 0.82 + Math.sin(this.t * 14 + e.hx) * 0.16
-        : 0.85 + Math.sin(this.t * 5 + e.hx) * 0.1;
-      if (dh < 0.95 && this.invuln <= 0 && p.y - this.gy < 0.4 && !heroSafe && !scareFire) {
+        : 0.88 + Math.sin(this.t * 5 + e.hx) * 0.1;
+      let sxz = 1;
+      if (e.flashT > 0) {
+        sy = 0.62; sxz = 1.32;
+      } else if (e.telegraph > 0) {
+        const tw = 1 - e.telegraph / 0.52;
+        sy = 0.88 - tw * 0.36;
+        sxz = 1 + tw * 0.28;
+      } else if (e.lungeT > 0) {
+        sy = 1.24; sxz = 0.86;
+      }
+      b.scale.set(sxz, sy, sxz);
+
+      // Weißes Treffer-Aufblitzen bzw. warmes Warn-Glühen bei Angriffs-Telegraph (nur auf eigenem Slime-Material)
+      const bMat = b.material as THREE.MeshStandardMaterial | undefined;
+      if (bMat?.emissive) {
+        if (e.flashT > 0) {
+          bMat.emissive.setHex(0xffffff);
+          bMat.emissiveIntensity = 1.15;
+          b.userData._glowing = true;
+        } else if (e.telegraph > 0) {
+          bMat.emissive.setHex(0xff7744);
+          bMat.emissiveIntensity = 0.35 + Math.sin(this.t * 26) * 0.25;
+          b.userData._glowing = true;
+        } else if (b.userData._glowing) {
+          bMat.emissive.setHex(0x000000);
+          bMat.emissiveIntensity = 0;
+          b.userData._glowing = false;
+        }
+      }
+
+      if (dh < 0.95 && this.invuln <= 0 && p.y - this.gy < 0.45 && !heroSafe && !scareFire) {
         this.invuln = 1.2;
+        this.addShake(0.22);
         this.anim.onHurt();
         this.onHurt();
         const k = dh || 1;
@@ -1667,6 +2457,7 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   private animate(dt: number, moving: boolean, speedRatio: number): void {
     for (const o of this.spinners) o.rotation.z += dt * 1.5;
     const hero = this.hero;
+    const look = this.computeLookAt();
     this.anim.update(dt, hero, {
       moving,
       run: this.input.run,
@@ -1675,6 +2466,15 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       hasTool: !!this.toolObj,
       t: this.t,
       speedRatio,
+      climbing: this.climbing,
+      climbSpeed: this.climbSpeed,
+      gliding: this.gliding,
+      turnRate: this.turnRate,
+      slopePitch: this.slopePitch,
+      skidding: this.skidding,
+      surface: this.surface,
+      lookAtYaw: look.yaw,
+      lookAtPitch: look.pitch,
     });
     // Hündchen umkreist die Hauptfigur nur, solange diese läuft, und läuft immer vorwärts
     const hv = Math.hypot(hero.position.x - this.heroPrev.x, hero.position.z - this.heroPrev.z) / Math.max(dt, 1e-3);
@@ -1758,18 +2558,61 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
         em.scale.setScalar(Math.max(0.05, 1 - cyc));
       }
     }
+    // Realistisches richtungsgetreues Umfallen gefällter Bäume (weg vom Helden + Aufprall-Staub & Thud!)
     for (let i = this.falling.length - 1; i >= 0; i--) {
       const f = this.falling[i];
       f.t += dt;
-      f.obj.rotation.z = Math.min(1, f.t / 0.5) * 1.5;
-      f.obj.position.y = heightAt(f.regrow.x, f.regrow.z) - f.t * 0.5;
-      if (f.t > 0.7) {
+      const u = Math.min(1, f.t / f.dur);
+      // Beschleunigendes Kippen (wie Schwerkraft) bis 90°
+      const ang = u * u * (Math.PI * 0.49);
+      const deltaAng = ang - f.prevAng;
+      f.prevAng = ang;
+      f.obj.rotateOnWorldAxis(f.fallAxis, deltaAng);
+      if (u >= 1 && !f.impacted) {
+        f.impacted = true;
+        sfx('thud');
+        this.addShake(0.20);
+        this.anim.spawnTreeFallDust(f.regrow.x, heightAt(f.regrow.x, f.regrow.z), f.regrow.z, f.dirX, f.dirZ);
+      }
+      if (f.t > f.dur + 0.35) {
         f.obj.visible = false;
         this.regrow.push(f.regrow);
         this.falling.splice(i, 1);
       }
     }
-    // gefällte Bäume wachsen nach
+    // Hüpfende frisch geschlagene Holzscheite (bouncen auf dem Boden und funkeln dann ins Inventar!)
+    for (let i = this.logs.length - 1; i >= 0; i--) {
+      const l = this.logs[i];
+      l.t += dt;
+      l.vy -= 18 * dt;
+      l.x += l.vx * dt;
+      l.y += l.vy * dt;
+      l.z += l.vz * dt;
+      const gy = heightAt(l.x, l.z);
+      if (l.y < gy) {
+        l.y = gy;
+        l.vy = Math.abs(l.vy) * 0.45;
+        l.vx *= 0.62;
+        l.vz *= 0.62;
+        l.spinX *= 0.5;
+        l.spinZ *= 0.5;
+        l.bounces++;
+      }
+      l.obj.position.set(l.x, l.y, l.z);
+      l.obj.rotation.x += l.spinX * dt;
+      l.obj.rotation.z += l.spinZ * dt;
+      if (l.t > 1.45) {
+        const fade = Math.max(0.01, 1 - (l.t - 1.45) / 0.35);
+        l.obj.scale.setScalar(fade);
+      }
+      if (l.t >= 1.8) {
+        this.anim.spawnSparks(l.x, l.y + 0.1, l.z, 0xffe46b, 6);
+        this.worldGroup.remove(l.obj);
+        disposeTree(l.obj);
+        this.logs.splice(i, 1);
+      }
+    }
+    // gefällte Bäume wachsen nach (entfernt dann den Baumstumpf sauber!)
     for (let i = this.regrow.length - 1; i >= 0; i--) {
       const r = this.regrow[i];
       if (this.inside) continue;
@@ -1778,9 +2621,15 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       if (r.grow === 0) {
         const p = this.hero.position;
         if (Math.hypot(p.x - r.x, p.z - r.z) < r.o.r + HERO_R + 0.3) { r.t = 1; continue; }
+        if (r.stump) {
+          this.worldGroup.remove(r.stump);
+          disposeTree(r.stump);
+          r.stump = undefined;
+        }
         r.obj.visible = true;
-        r.obj.rotation.z = 0;
-        r.obj.position.y = heightAt(r.x, r.z);
+        r.obj.quaternion.identity();
+        r.obj.rotation.set(0, r.baseRotY, 0);
+        r.obj.position.set(r.x, heightAt(r.x, r.z), r.z);
       }
       r.grow += dt;
       const grow = Math.min(1, r.grow / 4);
@@ -1794,23 +2643,43 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
   }
 
   private updateEnvironment(dt: number): void {
+    botwTime.value = this.t;
     const p = this.hero.position;
     if (this.frameNo % 6 === 0 && !this.inside) {
-      for (const d of this.decor) d.obj.visible = Math.abs(d.x - p.x) < CULL && Math.abs(d.z - p.z) < CULL && Math.hypot(d.x - p.x, d.z - p.z) < CULL;
+      const cull = this.cullDist;
+      for (const d of this.decor) d.obj.visible = Math.abs(d.x - p.x) < cull && Math.abs(d.z - p.z) < cull && Math.hypot(d.x - p.x, d.z - p.z) < cull;
       for (const s of this.spots) if (this.profile?.found.includes(s.id)) s.obj.visible = false;
     }
-    this.grass.update(p.x, p.z, this.t, !this.inside && this.post.quality !== 'low');
+    this.grass.update(p.x, p.z, this.t, !this.inside, this.companion.position.x, this.companion.position.z);
     if (!this.inside) {
       this.updateMotes();
       for (const o of this.obstacles) {
-        if (o.kind !== 'tree' || !o.obj || !o.obj.visible) continue;
-        o.obj.rotation.z = Math.sin(this.t * 1.3 + o.x * 0.7) * 0.02;
-        o.obj.rotation.x = Math.cos(this.t * 1.1 + o.z * 0.6) * 0.02;
+        if ((o.kind !== 'tree' && o.kind !== 'cactus') || !o.obj || !o.obj.visible) continue;
+        let wx = o.kind === 'tree' ? Math.cos(this.t * 1.1 + o.z * 0.6) * 0.02 : 0;
+        let wz = o.kind === 'tree' ? Math.sin(this.t * 1.3 + o.x * 0.7) * 0.02 : 0;
+        if (o.shakeT && o.shakeT > 0) {
+          o.shakeT = Math.max(0, o.shakeT - dt);
+          const env = o.shakeT / 0.44;
+          const vib = Math.sin(o.shakeT * 52) * 0.14 * env;
+          wx += (o.shakeDz ?? 0) * vib;
+          wz -= (o.shakeDx ?? 1) * vib;
+        }
+        o.obj.rotation.z = wz;
+        o.obj.rotation.x = wx;
       }
     }
+    // Sanfter Tageszeiten- & Goldene-Stunde-Zyklus (6-Minuten-Bogen: sonniger Nachmittag -> Goldene Stunde -> Morgengold)
+    const dayPhase = (this.t * (Math.PI * 2 / 360)) + 0.55;
+    const sunHeight = 0.5 + 0.5 * Math.sin(dayPhase); // 0 = tiefste Goldene Stunde, 1 = klarer Nachmittag
+    const elev = 0.24 + sunHeight * 0.64;
+    const azim = 0.65 + Math.cos(dayPhase) * 0.85;
+    this.sunDir.set(Math.cos(elev) * Math.sin(azim), Math.sin(elev), Math.cos(elev) * Math.cos(azim)).normalize();
+    this.skyU.sunDir.value.copy(this.sunDir);
+    const golden = Math.pow(1 - sunHeight, 1.8);
+
     this.updateSky();
     this.updateShafts();
-    this.sun.position.set(p.x + 10, 18, p.z + 8);
+    this.sun.position.set(p.x + this.sunDir.x * 26, Math.max(8, this.sunDir.y * 28), p.z + this.sunDir.z * 26);
     this.sun.target.position.set(p.x, this.gy, p.z);
 
     if (this.inside) {
@@ -1818,22 +2687,65 @@ ${edge ? 'diffuseColor.a *= smoothstep(0.0, 1.0, vEdge);' : ''}`);
       fog.near = 60; fog.far = 200;
     } else {
       const fog = this.scene.fog as THREE.Fog;
-      fog.near = 28; fog.far = 62;
+      fog.near = this.fogNear; fog.far = this.fogFar;
       blend(p.x, p.z, (op) => new THREE.Color(THEMES[op].sky), this.tmp, 14);
+      this.tmp.lerp(this.goldenSky, golden * 0.48);
       this.skyColor.lerp(this.tmp, Math.min(1, dt * 3));
       fog.color.copy(this.skyColor);
-      blend(p.x, p.z, (op) => new THREE.Color(THEMES[op].sun), this.tmp, 14);
-      this.sun.color.copy(this.tmp);
+      blend(p.x, p.z, (op) => new THREE.Color(THEMES[op].sun), this.sunColNow, 14);
+      this.sunColNow.lerp(this.goldenColor, golden * 0.62);
+      this.sun.color.copy(this.sunColNow);
+      this.sun.intensity = 2.1 + sunHeight * 0.55;
+      this.hemi.intensity = 0.64 + sunHeight * 0.16;
+      // Glühwürmchen/Pollen leuchten in der Goldenen Stunde besonders warm!
+      const moteMat = this.motes.material as THREE.PointsMaterial;
+      moteMat.opacity = 0.55 + golden * 0.42;
+      moteMat.size = 0.085 + golden * 0.055;
     }
+    this.water.update(this.t, this.skyColor, this.sunColNow, this.sunDir, !this.inside);
+    this.wildlife.update(this.t, this.camera.position, p, this.skyColor, this.sunColNow, this.sunDir, sunHeight, !this.inside);
 
     const cp = this.hero.position;
+    // Dynamische, nähere BotW-Kamera: näher beim Erkunden, weiter beim Gleiten, leichte FOV-Dynamik + Mikro-Camera-Shake!
+    const spd = Math.hypot(this.vx, this.vz);
+    const sprinting = !this.inside && !this.climbing && !this.gliding && this.input.run && spd > 5.5;
+    const wantDist = this.gliding ? 11.4 : this.climbing ? 8.0 : sprinting ? 9.9 : 9.2;
+    this.camDistNow += (wantDist - this.camDistNow) * Math.min(1, dt * 4.5);
+
+    const wantFov = this.inside ? this.baseFov : this.baseFov + (this.gliding ? 6.5 : sprinting ? 4.2 : 0);
+    if (Math.abs(this.camera.fov - wantFov) > 0.05) {
+      this.camera.fov += (wantFov - this.camera.fov) * Math.min(1, dt * 5.0);
+      this.camera.updateProjectionMatrix();
+    }
+
+    const focusY = this.inside ? 0.6 : cp.y + (this.climbing ? 1.85 : this.gliding ? 1.55 : 1.25);
+    const camElevEff = this.climbing ? Math.max(0.28, this.camElev - 0.14) : this.camElev;
     const goal = this.inside
       ? new THREE.Vector3(this.current()!.ox + (cp.x - this.current()!.ox) * 0.3, 6.6, 7.6)
-      : new THREE.Vector3(cp.x + Math.sin(this.camYaw) * Math.cos(this.camElev) * 12.5, Math.max(this.gy + 0.6, this.gy + 1 + Math.sin(this.camElev) * 12.5), cp.z + Math.cos(this.camYaw) * Math.cos(this.camElev) * 12.5);
-    if (this.snapCamera) { this.camera.position.copy(goal); this.snapCamera = false; if (!this.inside) this.skyColor.copy(this.tmp); }
-    else this.camera.position.lerp(goal, Math.min(1, dt * 4));
-    if (this.inside) this.camera.lookAt(goal.x, 0.6, 0.3);
-    else this.camera.lookAt(cp.x, 1 + this.gy, cp.z);
+      : new THREE.Vector3(
+        cp.x + Math.sin(this.camYaw) * Math.cos(camElevEff) * this.camDistNow,
+        Math.max(heightAt(cp.x + Math.sin(this.camYaw) * 3, cp.z + Math.cos(this.camYaw) * 3) + 0.9, focusY + Math.sin(camElevEff) * this.camDistNow),
+        cp.z + Math.cos(this.camYaw) * Math.cos(camElevEff) * this.camDistNow,
+      );
+    if (this.snapCamera) {
+      this.camera.position.copy(goal);
+      this.snapCamera = false;
+      if (!this.inside) this.skyColor.copy(this.tmp);
+    } else {
+      this.camera.position.lerp(goal, Math.min(1, dt * 6.5));
+    }
+
+    // Gedämpfter Mikro-Camera-Shake bei Treffern, Baumfall & harten Landungen
+    let shx = 0, shy = 0;
+    if (this.shake > 0.002) {
+      shx = (Math.random() - 0.5) * this.shake;
+      shy = (Math.random() - 0.5) * this.shake;
+      this.shake *= Math.max(0, 1 - dt * 11);
+      if (this.shake < 0.002) this.shake = 0;
+    }
+
+    if (this.inside) this.camera.lookAt(goal.x + shx, 0.6 + shy, 0.3);
+    else this.camera.lookAt(cp.x + shx, focusY + shy, cp.z);
   }
 
   private updateContext(): void {

@@ -1,7 +1,8 @@
 /** Kleine synthetische Geräusche (Web Audio, keine Samples). */
 export type Sfx =
   | 'swing' | 'hit' | 'slime' | 'chop' | 'treefall' | 'dig' | 'treasure' | 'chest' | 'jump' | 'land'
-  | 'coin' | 'place' | 'pickup' | 'portal' | 'discover' | 'door' | 'buy' | 'equip' | 'nope' | 'correct' | 'ignite';
+  | 'coin' | 'place' | 'pickup' | 'portal' | 'discover' | 'door' | 'buy' | 'equip' | 'nope' | 'correct' | 'ignite'
+  | 'splash' | 'glide' | 'climb' | 'spin' | 'thud';
 
 let ctx: AudioContext | null = null;
 let noise: AudioBuffer | null = null;
@@ -141,6 +142,31 @@ export function sfx(name: Sfx): void {
       tone(c, t, 2200, 900, { d: 0.06, v: 0.22 }, 'triangle');
       hiss(c, t + 0.04, 300, 1400, { a: 0.08, d: 0.45, v: 0.32 }, 0.9);
       hiss(c, t + 0.22, 1800, 600, { a: 0.04, d: 0.35, v: 0.18 }, 2.5);
+      break;
+    case 'splash':
+      // Klares Wasser-Plätschern
+      hiss(c, t, 1400, 3200, { a: 0.01, d: 0.16, v: 0.22 }, 1.4);
+      tone(c, t + 0.02, 520, 920, { d: 0.09, v: 0.12 }, 'sine');
+      break;
+    case 'glide':
+      // Stoff-Aufspannen & Luftzug des Gleitschirms
+      hiss(c, t, 380, 1400, { a: 0.05, d: 0.32, v: 0.28 }, 0.7);
+      tone(c, t + 0.03, 180, 340, { d: 0.14, v: 0.14 }, 'triangle');
+      break;
+    case 'climb':
+      // Kurzer Griff an Stein / Holz
+      hiss(c, t, 900, 420, { d: 0.07, v: 0.18 }, 1.8);
+      tone(c, t, 190, 130, { d: 0.06, v: 0.12 }, 'triangle');
+      break;
+    case 'spin':
+      // Kraftvoller 360°-Wirbelschlag (3. Kombo-Treffer)
+      hiss(c, t, 500, 3800, { a: 0.05, d: 0.32, v: 0.36 }, 0.9);
+      tone(c, t + 0.03, 320, 640, { d: 0.18, v: 0.18 }, 'triangle');
+      break;
+    case 'thud':
+      // Dumpfer Baum-Aufprall / schwere Landung
+      tone(c, t, 105, 38, { d: 0.26, v: 0.42 }, 'triangle');
+      hiss(c, t, 450, 120, { d: 0.22, v: 0.28 }, 0.6, 'lowpass');
       break;
   }
 }
