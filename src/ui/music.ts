@@ -23,6 +23,9 @@ const midi = (n: number): number => 440 * 2 ** ((n - 69) / 12);
 let ctx: AudioContext | null = null;
 let master: GainNode;
 let reverbIn: GainNode;
+let wetLow: GainNode;
+let wetMid: GainNode;
+let wetHigh: GainNode;
 let noiseBuf: AudioBuffer;
 let timer: number | undefined;
 let nextBarTime = 0;
@@ -47,25 +50,51 @@ function level(): number {
 }
 
 function setup(): void {
-  ctx = new AudioContext();
+  // 'playback' gibt dem Browser einen größeren Audio-Puffer -> kein Buffer-Underrun-Knacken auf Tablets!
+  ctx = new AudioContext({ latencyHint: 'playback' });
   master = ctx.createGain();
   master.gain.value = 0;
-  master.connect(ctx.destination);
 
-  const len = Math.floor(ctx.sampleRate * 2.2);
+  // Sanfter Master-Limiter (DynamicsCompressor) verhindert digitales Clipping-Knacken bei vollen Akkorden!
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = -8;
+  limiter.knee.value = 12;
+  limiter.ratio.value = 6;
+  limiter.attack.value = 0.004;
+  limiter.release.value = 0.14;
+  master.connect(limiter);
+  limiter.connect(ctx.destination);
+
+  // Kompakter, sanft eingeblendeter Stereo-Hall (1.3s statt 2.2s -> leicht für Tablets, kein Anfangs-Klick)
+  const len = Math.floor(ctx.sampleRate * 1.3);
+  const fadeIn = Math.floor(ctx.sampleRate * 0.02);
   const impulse = ctx.createBuffer(2, len, ctx.sampleRate);
   for (let c = 0; c < 2; c++) {
     const d = impulse.getChannelData(c);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len) ** 3;
+    for (let i = 0; i < len; i++) {
+      const env = (1 - i / len) ** 3 * (i < fadeIn ? i / fadeIn : 1);
+      d[i] = (Math.random() * 2 - 1) * env;
+    }
   }
   const conv = ctx.createConvolver();
   conv.buffer = impulse;
   const wet = ctx.createGain();
-  wet.gain.value = 0.35;
+  wet.gain.value = 0.28;
   reverbIn = ctx.createGain();
   reverbIn.connect(conv);
   conv.connect(wet);
   wet.connect(master);
+
+  // Feste Send-Busse statt pro-Note GainNode-Leak (eliminiert dauerhafte Audio-Graph-Überlastung!)
+  wetLow = ctx.createGain();
+  wetLow.gain.value = 0.35;
+  wetLow.connect(reverbIn);
+  wetMid = ctx.createGain();
+  wetMid.gain.value = 0.72;
+  wetMid.connect(reverbIn);
+  wetHigh = ctx.createGain();
+  wetHigh.gain.value = 1.05;
+  wetHigh.connect(reverbIn);
 
   noiseBuf = ctx.createBuffer(1, ctx.sampleRate, ctx.sampleRate);
   const nd = noiseBuf.getChannelData(0);
@@ -75,10 +104,8 @@ function setup(): void {
 function send(node: AudioNode, wet = 1): void {
   node.connect(master);
   if (wet > 0) {
-    const g = ctx!.createGain();
-    g.gain.value = wet;
-    node.connect(g);
-    g.connect(reverbIn);
+    const bus = wet >= 0.9 ? wetHigh : wet >= 0.5 ? wetMid : wetLow;
+    node.connect(bus);
   }
 }
 
@@ -234,7 +261,8 @@ function drum(t: number, kind: 'dum' | 'tak', vol: number): void {
     const osc = c.createOscillator();
     osc.frequency.setValueAtTime(150, t);
     osc.frequency.exponentialRampToValueAtTime(65, t + 0.15);
-    g.gain.setValueAtTime(vol, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol, t + 0.004);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.3);
     osc.connect(g);
     osc.start(t);
@@ -246,7 +274,8 @@ function drum(t: number, kind: 'dum' | 'tak', vol: number): void {
     bp.type = 'bandpass';
     bp.frequency.value = 3200;
     bp.Q.value = 1.2;
-    g.gain.setValueAtTime(vol * 0.5, t);
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.linearRampToValueAtTime(vol * 0.5, t + 0.003);
     g.gain.exponentialRampToValueAtTime(0.0001, t + 0.09);
     src.connect(bp);
     bp.connect(g);
@@ -573,6 +602,11 @@ function tick(): void {
   const c = ctx!;
   // Controller-Tasten gelten nicht bei jedem Browser als Klick: immer wieder versuchen
   if (enabled && !hidden && !idlePaused && c.state !== 'running') void c.resume();
+  if (c.state !== 'running') return;
+  // Nach Pause / Tab-Wechsel / kurzem Frame-Drop nicht mehrere vergangene Takte gleichzeitig abfeuern (verhindert Knack-Gewitter!)
+  if (nextBarTime < c.currentTime + 0.04) {
+    nextBarTime = c.currentTime + 0.12;
+  }
   while (nextBarTime < c.currentTime + 1.2) {
     if (wanted !== current) {
       current = wanted;

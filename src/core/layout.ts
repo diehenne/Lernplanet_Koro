@@ -78,13 +78,94 @@ export interface PondBasin {
   lilies?: boolean;
 }
 export const POND_BASINS: PondBasin[] = [
-  { x: -14.5, z: 3.5, rx: 5.2, rz: 4.1, shallow: 0x5cc9c4, deep: 0x1e6c88, lilies: true },   // Marktplatz-Weiher West
-  { x: 15.0, z: 2.5, rx: 4.6, rz: 3.8, shallow: 0x62cfc8, deep: 0x227490, lilies: true },    // Marktplatz-Teich Ost
-  { x: -16.0, z: -45.0, rx: 6.2, rz: 4.8, shallow: 0x56c2b4, deep: 0x1a6278, lilies: true }, // Waldsee (Plus-Wald)
-  { x: 16.0, z: -45.0, rx: 5.6, rz: 4.6, shallow: 0x7ad4e6, deep: 0x246a98, lilies: false }, // Gletschersee (Minus-Berge)
-  { x: -16.0, z: 45.0, rx: 5.2, rz: 4.2, shallow: 0x4ec8a8, deep: 0x1b6d68, lilies: true },  // Wüstenoase (Mal-Wüste)
-  { x: 16.0, z: 45.0, rx: 6.5, rz: 5.2, shallow: 0x46b09a, deep: 0x174d58, lilies: true },   // Zauberlagune (Geteilt-Sumpf)
+  { x: 16.0, z: -45.0, rx: 5.8, rz: 4.6, shallow: 0x7ad4e6, deep: 0x246a98, lilies: false }, // Gletschersee (Quelle des Ostbachs)
+  { x: -16.0, z: 45.0, rx: 5.6, rz: 4.4, shallow: 0x4ec8a8, deep: 0x1b6d68, lilies: true },  // Wüstenoase (Mündung des Westbachs)
 ];
+
+/** Geschwungene, fließende Bäche durch die Hauptwelt (Quellsee -> unter allen Holzbrücken durch -> Mündung). */
+export interface CreekDef {
+  id: string;
+  halfW: number;
+  shallow: number;
+  deep: number;
+  /** Weich abgetastete Mittellinien-Punkte (von Quelle Richtung Mündung). */
+  points: Array<{ x: number; z: number }>;
+}
+
+/** Catmull-Rom-Unterteilung für natürlich geschwungene Bachläufe. */
+function sampleCreek(ctrl: Array<[number, number]>, stepsPerSeg = 6): Array<{ x: number; z: number }> {
+  const out: Array<{ x: number; z: number }> = [];
+  const n = ctrl.length;
+  const pt = (i: number) => ctrl[Math.max(0, Math.min(n - 1, i))];
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, z0] = pt(i - 1);
+    const [x1, z1] = pt(i);
+    const [x2, z2] = pt(i + 1);
+    const [x3, z3] = pt(i + 2);
+    for (let s = 0; s < stepsPerSeg; s++) {
+      const t = s / stepsPerSeg;
+      const t2 = t * t, t3 = t2 * t;
+      const x = 0.5 * ((2 * x1) + (-x0 + x2) * t + (2 * x0 - 5 * x1 + 4 * x2 - x3) * t2 + (-x0 + 3 * x1 - 3 * x2 + x3) * t3);
+      const z = 0.5 * ((2 * z1) + (-z0 + z2) * t + (2 * z0 - 5 * z1 + 4 * z2 - z3) * t2 + (-z0 + 3 * z1 - 3 * z2 + z3) * t3);
+      out.push({ x, z });
+    }
+  }
+  const [lx, lz] = ctrl[n - 1];
+  out.push({ x: lx, z: lz });
+  return out;
+}
+
+export const CREEKS: CreekDef[] = [
+  {
+    id: 'west',
+    halfW: 1.95,
+    shallow: 0x5cc9c4,
+    deep: 0x1e6c88,
+    // Waldbach: entspringt im Plus-Wald, fließt unter 3 Holzbrücken durch und mündet in die Wüstenoase
+    points: sampleCreek([
+      [-24, -58],
+      [-19, -40],
+      [-17, -17],
+      [-14.5, 3.5],
+      [-17, 17],
+      [-20, 31],
+      [-16, 45],
+    ]),
+  },
+  {
+    id: 'east',
+    halfW: 1.95,
+    shallow: 0x62cfc8,
+    deep: 0x206f8c,
+    // Bergbach: entspringt im Gletschersee, fließt unter 3 Holzbrücken durch in die Teil-Sümpfe
+    points: sampleCreek([
+      [16, -45],
+      [20, -30],
+      [17, -17],
+      [15.0, 2.5],
+      [17, 17],
+      [20, 32],
+      [17, 46],
+      [23, 58],
+    ]),
+  },
+];
+
+/** Kürzester Abstand zum nächsten Bach (inkl. zugehöriger Halbbreite); sehr schnell dank Bounding-Check. */
+export function creekDistAt(x: number, z: number): { dist: number; halfW: number; creek: CreekDef } | null {
+  if (x < -34 || x > 34 || z < -66 || z > 66) return null;
+  let bestD = Infinity;
+  let bestC: CreekDef | null = null;
+  for (const c of CREEKS) {
+    const pts = c.points;
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = pts[i], b = pts[i + 1];
+      const d = segDist(x, z, a.x, a.z, b.x, b.z);
+      if (d < bestD) { bestD = d; bestC = c; }
+    }
+  }
+  return bestC ? { dist: bestD, halfW: bestC.halfW, creek: bestC } : null;
+}
 
 /** Zusätzliche Mathe-Stellen auf Gipfel, Plateau und im Tal. */
 export function extraStations(op: Op): Station[] {
@@ -187,10 +268,14 @@ export function heightAt(x: number, z: number): number {
   // Bello-Station & äußere Straßenachsen sanft halten
   flat = Math.min(flat, smooth(4.5, 9.5, Math.hypot(x - DOG_STATION.x, z - DOG_STATION.z)));
   flat = Math.min(flat, smooth(3.5, 8.0, Math.hypot(x - WALL_STATION.x, z - WALL_STATION.z)));
-  // Ufer rund um alle Teiche sanft ebnen, damit jeder See perfekt waagerecht im Gelände liegt
+  // Ufer rund um alle Quell-/Mündungs-Seen & Bäche sanft ebnen, damit der Wasserspiegel natürlich im Gelände liegt
   for (const p of POND_BASINS) {
     const pr = Math.hypot((x - p.x) / p.rx, (z - p.z) / p.rz);
     flat = Math.min(flat, smooth(1.15, 2.1, pr));
+  }
+  const ck = creekDistAt(x, z);
+  if (ck && ck.dist < ck.halfW * 3.2) {
+    flat = Math.min(flat, smooth(ck.halfW * 1.25, ck.halfW * 3.2, ck.dist));
   }
   // Hauptachsen zu den äußeren Lernbereichen bleiben gut laufbar
   flat = Math.min(flat, smooth(3.2, 7.5, segDist(x, z, 0, 0, 0, -SPACING)));
@@ -242,14 +327,18 @@ export function heightAt(x: number, z: number): number {
     h += PLATEAU.h * (1 - smooth(0, w, d));
   }
 
-  // 4. Natürliche flache Mulden für alle Teiche (damit jeder See perfekt waagerecht im Boden liegt!)
+  // 4. Natürliche flache Mulden für Seen & eingegrabene Bachbetten (nahtloser Wasserspiegel auf y = -0.14m!)
+  let waterCut = 0;
   for (const p of POND_BASINS) {
     const r = Math.hypot((x - p.x) / (p.rx * 1.12), (z - p.z) / (p.rz * 1.12));
     if (r < 1.28) {
-      const basin = 1 - smooth(0.35, 1.28, r);
-      h -= 0.58 * basin;
+      waterCut = Math.max(waterCut, 1 - smooth(0.35, 1.28, r));
     }
   }
+  if (ck && ck.dist < ck.halfW * 1.48) {
+    waterCut = Math.max(waterCut, 1 - smooth(ck.halfW * 0.48, ck.halfW * 1.48, ck.dist));
+  }
+  if (waterCut > 0) h -= 0.58 * waterCut;
 
   return h;
 }

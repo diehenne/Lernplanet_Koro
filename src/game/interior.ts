@@ -13,8 +13,11 @@ export interface Obstacle {
   obj?: THREE.Object3D;
   /** Optionaler GPU-Instancing-Handle (für gechunkte, fällbare Bäume & Kakteen). */
   inst?: InstanceHandle;
-  /** Kann beklettert werden (z. B. Aussichtsturm, Felsen). */
+  /** Kann beklettert werden (z. B. Aussichtsturm an der Leiter). */
   climbable?: boolean;
+  /** Welt-Richtung der Turm-Leiter (nur auf dieser Seite darf hochgeklettert werden!). */
+  ladderX?: number;
+  ladderZ?: number;
   /** Verbleibende Schläge für 3-Schlag-Baumfällen. */
   hp?: number;
   maxHp?: number;

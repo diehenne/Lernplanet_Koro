@@ -1,18 +1,20 @@
 import * as THREE from 'three';
-import { POND_BASINS, heightAt, type PondBasin } from '../core/layout';
+import { CREEKS, POND_BASINS, creekDistAt, heightAt, type CreekDef, type PondBasin } from '../core/layout';
 import { createLily, createRock } from './nature';
 import { pathTexture } from './textures';
 
 export type PondDef = PondBasin;
-/** Natürliche Teiche, Bergsee & Oase an freien landschaftlichen Plätzen (aus layout.ts). */
+/** Natürliche Quell- & Mündungs-Seen an den Bachläufen (aus layout.ts). */
 export const PONDS: PondDef[] = POND_BASINS;
 
-/** Liefert die Wasseroberflächen-Höhe, wenn (x,z) in einem Teich liegt, sonst null. */
+/** Liefert die Wasseroberflächen-Höhe, wenn (x,z) in einem Bach oder See liegt, sonst null. */
 export function waterSurfaceAt(x: number, z: number): number | null {
   for (const p of PONDS) {
     const r = Math.hypot((x - p.x) / p.rx, (z - p.z) / p.rz);
     if (r < 0.96) return heightAt(p.x, p.z) + 0.44;
   }
+  const ck = creekDistAt(x, z);
+  if (ck && ck.dist < ck.halfW * 1.04) return -0.14;
   return null;
 }
 
@@ -254,6 +256,148 @@ export class WaterSystem {
         });
       }
     }
+
+    // 2. Geschwungene, sichtbar fließende Bäche (je nur 1 Draw-Call + sanft gesetzte Uferkiesel!)
+    for (const c of CREEKS) {
+      this.buildCreek(c, rng);
+    }
+  }
+
+  /** Baut ein zusammenhängendes, fließendes Bach-Band mit Strömungs-Shader & natürlichen Ufersteinen. */
+  private buildCreek(c: CreekDef, rng: () => number): void {
+    const pts = c.points;
+    const n = pts.length;
+    if (n < 2) return;
+
+    const waterY = -0.14;
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const idx: number[] = [];
+    let accLen = 0;
+
+    for (let i = 0; i < n; i++) {
+      const prev = pts[Math.max(0, i - 1)];
+      const cur = pts[i];
+      const next = pts[Math.min(n - 1, i + 1)];
+      if (i > 0) accLen += Math.hypot(cur.x - prev.x, cur.z - prev.z);
+      const tx = next.x - prev.x;
+      const tz = next.z - prev.z;
+      const tl = Math.hypot(tx, tz) || 1;
+      // Normale quer zum Bach
+      const nx = -tz / tl;
+      const nz = tx / tl;
+      // Leicht variierende natürliche Bachbreite
+      const w = c.halfW * (1.08 + Math.sin(accLen * 0.18 + (c.id === 'east' ? 2 : 0)) * 0.12);
+      pos.push(cur.x - nx * w, waterY, cur.z - nz * w);
+      pos.push(cur.x + nx * w, waterY, cur.z + nz * w);
+      uv.push(-1, accLen);
+      uv.push(1, accLen);
+      if (i > 0) {
+        const b = (i - 1) * 2;
+        idx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+      }
+
+      // Natürliche Kieselsteine locker entlang der Bachufer (nicht mitten auf Brücken-Übergängen)
+      if (i % 4 === 2 && i < n - 2) {
+        for (const side of [-1, 1]) {
+          if (rng() > 0.55) continue;
+          const sx = cur.x + nx * side * (w + 0.35 + rng() * 0.35);
+          const sz = cur.z + nz * side * (w + 0.35 + rng() * 0.35);
+          const rock = createRock(rng, 0x868a84);
+          rock.scale.setScalar(0.28 + rng() * 0.36);
+          rock.position.set(sx, heightAt(sx, sz) - 0.04, sz);
+          rock.rotation.y = rng() * Math.PI * 2;
+          rock.matrixAutoUpdate = false;
+          rock.updateMatrix();
+          this.group.add(rock);
+        }
+      }
+    }
+
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx);
+    geo.computeBoundingSphere();
+
+    const u = {
+      uTime: { value: 0 },
+      uSky: { value: new THREE.Color(0x9cd0f2) },
+      uSunColor: { value: new THREE.Color(0xfff0d0) },
+      uSunDir: { value: new THREE.Vector3(0.45, 0.72, 0.38).normalize() },
+      uShallow: { value: new THREE.Color(c.shallow) },
+      uDeep: { value: new THREE.Color(c.deep) },
+      uFast: { value: 0 },
+    };
+    this.uniforms.push(u);
+
+    const mat = new THREE.ShaderMaterial({
+      uniforms: u,
+      transparent: true,
+      depthWrite: false,
+      vertexShader: `
+        uniform float uTime;
+        varying vec2 vFlow;
+        varying vec3 vWorldPos;
+        void main() {
+          vFlow = uv;
+          vec4 wp = modelMatrix * vec4(position, 1.0);
+          float bankFade = 1.0 - abs(uv.x);
+          wp.y += sin(uv.y * 1.4 - uTime * 3.1 + uv.x * 2.0) * 0.018 * bankFade;
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: `
+        uniform float uTime;
+        uniform vec3 uSky;
+        uniform vec3 uSunColor;
+        uniform vec3 uSunDir;
+        uniform vec3 uShallow;
+        uniform vec3 uDeep;
+        uniform float uFast;
+        varying vec2 vFlow;
+        varying vec3 vWorldPos;
+
+        void main() {
+          float edge = abs(vFlow.x);
+          // Sanfte organische Uferlinie
+          float edgeWarp = edge + sin(vFlow.y * 0.85) * 0.05;
+          if (edgeWarp > 1.0) discard;
+
+          float depth = smoothstep(0.98, 0.22, edgeWarp);
+          vec3 waterCol = mix(uShallow, uDeep, pow(depth, 0.85));
+
+          // Sichtbar bachabwärts fließende Strömungs-Streifen & Sonnen-Glitzer!
+          float flowV = vFlow.y - uTime * 1.65;
+          float flowV2 = vFlow.y * 1.6 - uTime * 2.4;
+          float streak = sin(flowV * 2.2 + sin(vFlow.x * 5.0 + uTime * 0.8)) * 0.5 + 0.5;
+          float ripple = sin(flowV2 * 2.8 + vFlow.x * 6.5) * cos(flowV * 1.7 - vFlow.x * 4.2);
+
+          vec3 reflSky = mix(uSky * 1.06, uSunColor, 0.24);
+          vec3 col = mix(waterCol, reflSky, 0.28 + (1.0 - depth) * 0.14 + ripple * 0.05);
+
+          // Helle fließende Stromfäden in der Bachmitte + weißer Uferschaum an beiden Rändern
+          float currentLine = smoothstep(0.76, 0.98, streak) * depth * 0.26;
+          float glint = smoothstep(0.68, 0.98, ripple * 0.5 + 0.5) * (uFast > 0.5 ? 0.28 : 0.45);
+          col += uSunColor * (currentLine + glint);
+
+          float foamBand = smoothstep(0.74, 0.93, edgeWarp) * (1.0 - smoothstep(0.94, 1.0, edgeWarp));
+          float foamWave = sin(flowV * 3.8 + edge * 8.0) * 0.5 + 0.5;
+          col = mix(col, vec3(0.97, 0.99, 1.0), foamBand * (0.45 + 0.40 * foamWave));
+
+          // Enden des Bachs sanft ausblenden (nahtloser Übergang in Quell-/Mündungs-Seen!)
+          float alpha = smoothstep(1.0, 0.82, edgeWarp) * mix(0.70, 0.92, depth);
+          gl_FragColor = vec4(col, alpha);
+        }
+      `,
+    });
+
+    const mesh = new THREE.Mesh(geo, mat);
+    mesh.renderOrder = 2;
+    mesh.matrixAutoUpdate = false;
+    mesh.updateMatrix();
+    this.group.add(mesh);
   }
 
   /** Schaltet den leichten Wasser-Shader für den 🔋-Modus ein/aus. */

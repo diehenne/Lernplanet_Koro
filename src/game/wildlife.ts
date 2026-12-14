@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { BIOME_CENTER, heightAt } from '../core/layout';
+import { BIOME_CENTER, creekDistAt, heightAt } from '../core/layout';
 import { OPS } from '../core/types';
 import { PONDS } from './water';
 
@@ -10,7 +10,7 @@ function seeded(seed: number): () => number {
   };
 }
 
-/** Prüft, ob eine Position auf freier Wiese liegt (nicht auf Plätzen, Straßen oder in Teichen). */
+/** Prüft, ob eine Position auf freier Wiese liegt (nicht auf Plätzen, Straßen, Bächen oder in Teichen). */
 function isMeadowFree(x: number, z: number): boolean {
   if (Math.hypot(x, z) < 9.5) return false;
   for (const op of OPS) {
@@ -22,6 +22,8 @@ function isMeadowFree(x: number, z: number): boolean {
     const dz = (z - p.z) / (p.rz + 1.2);
     if (dx * dx + dz * dz < 1.0) return false;
   }
+  const ck = creekDistAt(x, z);
+  if (ck && ck.dist < ck.halfW + 1.2) return false;
   return true;
 }
 

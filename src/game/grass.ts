@@ -36,7 +36,7 @@ export class Grass {
     private heightAt: (x: number, z: number) => number,
     private colorAt: (x: number, z: number, out: THREE.Color) => void,
     private skip: (x: number, z: number) => number,
-    max = 13500,
+    max = 16500,
   ) {
     const geo = new THREE.BufferGeometry();
     // 4 leicht nach außen geschwungene 2-Segment-Halme pro Büschel (beidseitig gerendert)
@@ -177,8 +177,8 @@ export class Grass {
 
   /** Passt Gras-Radius, Dichte & Schattenempfang dynamisch an Tablet/Desktop und Qualitätsstufe an. */
   setProfile(quality: 'low' | 'med' | 'high', mobile: boolean): void {
-    const nextR = mobile ? (quality === 'low' ? 8.2 : 15) : (quality === 'low' ? 15 : 28);
-    const nextC = mobile ? (quality === 'low' ? 0.94 : 0.64) : (quality === 'low' ? 0.62 : 0.44);
+    const nextR = mobile ? (quality === 'low' ? 20 : 26) : (quality === 'low' ? 26 : 36);
+    const nextC = mobile ? (quality === 'low' ? 0.86 : 0.72) : (quality === 'low' ? 0.68 : 0.50);
     this.mesh.receiveShadow = !mobile && quality !== 'low';
     if (nextR !== this.radius || nextC !== this.cell) {
       this.radius = nextR;
@@ -214,7 +214,7 @@ export class Grass {
         if (d > rad || hash(ix, iz, 3) < 0.28) continue;
         const clear = this.skip(wx, wz);
         if (clear < 0) continue;
-        const fade = Math.min(1, (rad - d) / Math.min(7, rad * 0.35)) * Math.min(1, clear / 1.8);
+        const fade = Math.min(1, (rad - d) / Math.min(9, rad * 0.38)) * Math.min(1, clear / 1.8);
         const h = (0.34 + hash(ix, iz, 4) * 0.42) * fade;
         const wScale = 0.85 + hash(ix, iz, 7) * 0.45;
         this.p.set(wx, this.heightAt(wx, wz) - 0.02, wz);

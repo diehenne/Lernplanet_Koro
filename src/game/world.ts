@@ -4,7 +4,7 @@ import { groundTexture, groundNormal, pathTexture, pathNormal, rockTexture } fro
 import { sfx } from '../ui/sfx';
 import type { Op, Profile } from '../core/types';
 import { OPS } from '../core/types';
-import { AREAS, BIOME_CENTER, DOG_STATION, WALL_STATION, ENGLISH, FAINT_SPAWN, GRID, GRID_Z, X0, X1, Z0, Z1, areaAt, areaById, areaStations, portalStations, HUB_SPAWN, biomeAt, cellOf, extraStations, heightAt, villageOf, type Station } from '../core/layout';
+import { AREAS, BIOME_CENTER, DOG_STATION, WALL_STATION, ENGLISH, FAINT_SPAWN, GRID, GRID_Z, X0, X1, Z0, Z1, areaAt, areaById, areaStations, portalStations, HUB_SPAWN, biomeAt, cellOf, creekDistAt, extraStations, heightAt, villageOf, type Station } from '../core/layout';
 import { chestLoot, treasureLoot, type Loot } from '../core/loot';
 import { earn } from '../core/money';
 import { addItem, bagSize, itemById, pickUp, place } from '../core/shop';
@@ -478,6 +478,8 @@ export class World {
         const pd = Math.hypot((x - p.x) / p.rx, (z - p.z) / p.rz);
         m = Math.min(m, (pd - 1.12) * Math.min(p.rx, p.rz));
       }
+      const ck = creekDistAt(x, z);
+      if (ck) m = Math.min(m, ck.dist - (ck.halfW + 0.55));
       return m;
     });
     this.scene.add(this.grass.mesh);
@@ -1015,6 +1017,9 @@ export class World {
       kind: kind ?? 'solid',
       obj,
       climbable: kind === 'tower',
+      // Leiter an tower_lookout.glb liegt auf lokalem +Z → Welt-Richtung (sin(rot), cos(rot))!
+      ladderX: kind === 'tower' ? Math.sin(rot) : undefined,
+      ladderZ: kind === 'tower' ? Math.cos(rot) : undefined,
       hp: kind === 'tree' ? 3 : kind === 'cactus' ? 2 : undefined,
       maxHp: kind === 'tree' ? 3 : kind === 'cactus' ? 2 : undefined,
     };
@@ -1024,16 +1029,19 @@ export class World {
 
   /** BotW-Sightline-Landmarks: Aussichtstürme zum Klettern & Gleiten, bemooste Ruinenbögen & begehbare Holzbrücken. */
   private buildLandmarks(): void {
-    // 1. Begehbare gewölbte Holzbrücken über den Teichen
+    // 1. Begehbare gewölbte Holzbrücken quer über die beiden fließenden Bäche (an den Hauptwegen & am Marktplatz!)
     const bridgeDefs: Array<{ x: number; z: number; rot: number }> = [
-      { x: -14.5, z: 3.5, rot: 0.12 },   // Marktplatz-Weiher West
-      { x: 15.0, z: 2.5, rot: -0.18 },   // Marktplatz-Teich Ost
-      { x: -16.0, z: -45.0, rot: 0.35 }, // Waldsee (Plus-Wald)
-      { x: 16.0, z: 45.0, rot: -0.30 },  // Zauberlagune (Geteilt-Sumpf)
+      { x: -14.5, z: 3.5, rot: 0.08 },             // Marktplatz-Westbrücke über den Waldbach
+      { x: 15.0, z: 2.5, rot: -0.08 },             // Marktplatz-Ostbrücke über den Bergbach
+      { x: -17.0, z: -17.0, rot: -Math.PI * 0.25 }, // Plus-Wald-Wegbrücke über den Waldbach
+      { x: 17.0, z: -17.0, rot: Math.PI * 0.25 },   // Minus-Berge-Wegbrücke über den Bergbach
+      { x: -17.0, z: 17.0, rot: Math.PI * 0.25 },   // Mal-Wüste-Wegbrücke über den Waldbach
+      { x: 17.0, z: 17.0, rot: -Math.PI * 0.25 },   // Teil-Sumpf-Wegbrücke über den Bergbach
     ];
     for (const bd of bridgeDefs) {
       const br = createWoodBridge();
-      const baseY = heightAt(bd.x, bd.z) + 0.44;
+      // Bachwasserspiegel liegt exakt auf -0.14m → Brücken-Fundament sauber an beiden Ufern auf -0.14m
+      const baseY = -0.14;
       br.position.set(bd.x, baseY, bd.z);
       br.rotation.y = bd.rot;
       this.worldGroup.add(br);
@@ -1078,11 +1086,13 @@ export class World {
     }
   }
 
-  /** Prüft, ob ein Platz frei von allen Hindernissen & Teichen ist (verhindert Clipping beim Spawnen!). */
+  /** Prüft, ob ein Platz frei von allen Hindernissen, Bächen & Seen ist (verhindert Clipping beim Spawnen!). */
   private isSpotFree(x: number, z: number, radius: number): boolean {
     for (const p of PONDS) {
       if (Math.hypot((x - p.x) / (p.rx + radius + 0.8), (z - p.z) / (p.rz + radius + 0.8)) < 1.0) return false;
     }
+    const ck = creekDistAt(x, z);
+    if (ck && ck.dist < ck.halfW + radius + 0.85) return false;
     for (const o of this.obstacles) {
       const min = o.r + radius + 0.45;
       if (Math.abs(o.x - x) < min && Math.abs(o.z - z) < min && Math.hypot(o.x - x, o.z - z) < min) return false;
@@ -2544,20 +2554,27 @@ export class World {
         if (this.climbTarget) {
           const o = this.climbTarget;
           const base = heightAt(o.x, o.z);
-          const toX = o.x - p.x, toZ = o.z - p.z;
-          const dist = Math.hypot(toX, toZ) || 1;
-          const dirX = toX / dist, dirZ = toZ / dist;
+          const hasLadder = o.ladderX !== undefined && o.ladderZ !== undefined;
+          // Bei Aussichtstürmen sauber genau an der Leiter ausrichten (nur hoch & runter, nicht rundherum klettern!)
+          const dirX = hasLadder ? -o.ladderX! : (o.x - p.x) / (Math.hypot(o.x - p.x, o.z - p.z) || 1);
+          const dirZ = hasLadder ? -o.ladderZ! : (o.z - p.z) / (Math.hypot(o.x - p.x, o.z - p.z) || 1);
           const wantYaw = Math.atan2(dirX, dirZ);
           let dyaw = wantYaw - hero.rotation.y;
           dyaw = Math.atan2(Math.sin(dyaw), Math.cos(dyaw));
           hero.rotation.y += dyaw * Math.min(1, dt * 14);
-          // Vorwärts = hochklettern, rückwärts = abklettern / loslassen, seitlich = um Turm herumklettern
+          if (hasLadder) {
+            const lx = o.x + o.ladderX! * (o.r + HERO_R * 0.72);
+            const lz = o.z + o.ladderZ! * (o.r + HERO_R * 0.72);
+            p.x += (lx - p.x) * Math.min(1, dt * 14);
+            p.z += (lz - p.z) * Math.min(1, dt * 14);
+          }
+          // Vorwärts = hochklettern, rückwärts = abklettern / loslassen
           const fwd = ux * dirX + uz * dirZ;
-          const side = ux * (-dirZ) + uz * dirX;
+          const side = hasLadder ? 0 : ux * (-dirZ) + uz * dirX;
           if (Math.abs(fwd) > 0.1 || Math.abs(side) > 0.1) {
             this.climbSpeed = Math.hypot(fwd, side);
             p.y += fwd * 3.4 * dt;
-            if (Math.abs(side) > 0.1) {
+            if (!hasLadder && Math.abs(side) > 0.1) {
               const ang = Math.atan2(p.z - o.z, p.x - o.x) - (side * 2.2 * dt) / (o.r + HERO_R);
               p.x = o.x + Math.cos(ang) * (o.r + HERO_R + 0.02);
               p.z = o.z + Math.sin(ang) * (o.r + HERO_R + 0.02);
@@ -2855,7 +2872,9 @@ export class World {
         if (d < min) {
           if (o.climbable && pushing && d > 1e-4) {
             const toward = (-dx / d) * pushX + (-dz / d) * pushZ;
-            if (toward > 0.35 && p.y < base + o.h - 0.25) climbHit = o;
+            // Bei Aussichtstürmen mit Leiter darf NUR auf der Leiter-Seite (ca. ±38° Kegel) hochgeklettert werden!
+            const onLadder = o.ladderX === undefined || ((dx / d) * o.ladderX + (dz / d) * o.ladderZ! > 0.78);
+            if (onLadder && toward > 0.35 && p.y < base + o.h - 0.25) climbHit = o;
           }
           if (d > 1e-4) { p.x = o.x + (dx / d) * min; p.z = o.z + (dz / d) * min; }
           else p.x = o.x + min;
@@ -3620,8 +3639,13 @@ export class World {
     }
     this.contactShadows.endDynamic();
 
-    // BotW-Naturklänge & seltene Klavier-Akzente aktualisieren
-    const nearPond = !this.inside && (Math.hypot(p.x, p.z + 0.5) < 8 || PONDS.some((pd) => Math.hypot(p.x - pd.x, p.z - pd.z) < Math.max(pd.rx, pd.rz) + 5));
+    // BotW-Naturklänge & seltene Klavier-Akzente aktualisieren (inkl. Bachplätschern!)
+    const ckNear = !this.inside ? creekDistAt(p.x, p.z) : null;
+    const nearPond = !this.inside && (
+      Math.hypot(p.x, p.z + 0.5) < 8
+      || (ckNear !== null && ckNear.dist < ckNear.halfW + 6.5)
+      || PONDS.some((pd) => Math.hypot(p.x - pd.x, p.z - pd.z) < Math.max(pd.rx, pd.rz) + 5)
+    );
     const nearFire = !this.inside && this.profile ? this.profile.built.some((b) => b.item === 'wood' && b.lit && Math.hypot(p.x - b.x, p.z - b.z) < 9) : false;
     ambient.update(dt, {
       biome: this.biome,

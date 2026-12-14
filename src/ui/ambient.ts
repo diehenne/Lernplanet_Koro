@@ -35,11 +35,24 @@ class AmbientSoundscape {
     if (!musicOn()) return false;
     try {
       if (!this.ctx) {
-        this.ctx = new AudioContext();
+        // Größerer Playback-Puffer verhindert Audio-Knackser auf Tablets
+        this.ctx = new AudioContext({ latencyHint: 'playback' });
         const sr = this.ctx.sampleRate;
-        this.noiseBuf = this.ctx.createBuffer(1, sr * 2, sr);
+        const len = sr * 3;
+        this.noiseBuf = this.ctx.createBuffer(1, len, sr);
         const d = this.noiseBuf.getChannelData(0);
-        for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+        // Sanft gefiltertes rosa-artiges Rauschen mit nahtlosem Loop-Crossfade (kein 2-Sekunden-Loop-Knackser!)
+        let b0 = 0;
+        for (let i = 0; i < len; i++) {
+          const w = Math.random() * 2 - 1;
+          b0 = 0.85 * b0 + 0.15 * w;
+          d[i] = b0 * 1.4;
+        }
+        const xfade = Math.floor(sr * 0.08);
+        for (let i = 0; i < xfade; i++) {
+          const u = i / xfade;
+          d[len - xfade + i] = d[len - xfade + i] * (1 - u) + d[i] * u;
+        }
 
         // Kontinuierliches sanftes Wind- & Regen-Rauschen (sehr leise, dynamisch moduliert)
         const windSrc = this.ctx.createBufferSource();
