@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { isMobileOrTablet } from './post';
 
 const RADIUS = 28;
 const CELL = 0.44;
@@ -56,13 +57,16 @@ export class Grass {
       n.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
     };
 
-    for (let k = 0; k < 4; k++) {
-      const a = (k / 4) * Math.PI * 2 + 0.35;
+    // Auf Mobile 2 etwas breitere Halme pro Büschel (= 50 % weniger Gras-Dreiecke & Overdraw bei sattem Wiesen-Look!)
+    const bladeCount = isMobileOrTablet() ? 2 : 4;
+    const wMul = bladeCount === 2 ? 1.35 : 1.0;
+    for (let k = 0; k < bladeCount; k++) {
+      const a = (k / bladeCount) * Math.PI * 2 + 0.35;
       const dx = Math.cos(a), dz = Math.sin(a);
       const px = -dz, pz = dx;
       const off = 0.045;
-      const w0 = 0.042;
-      const w1 = 0.024;
+      const w0 = 0.042 * wMul;
+      const w1 = 0.024 * wMul;
       const bend1 = 0.055;
       const bend2 = 0.16;
       const h1 = 0.52;

@@ -6,19 +6,27 @@ interface StaticShadowSpec {
   y: number;
   z: number;
   r: number;
-  alpha: number;
 }
 
+interface ShadowChunk {
+  cx: number;
+  cz: number;
+  halfR: number;
+  mesh: THREE.InstancedMesh;
+}
+
+const CELL_SIZE = 72;
+
 /**
- * Ultraleichte, weiche Zelda-BotW-Kontakt-Schatten (gesamt nur 2 Draw-Calls!):
- * - Statisches InstancedMesh unter Bäumen, Häusern, Felsen, Marktständen, Türmen, NPCs
+ * Ultraleichte, weiche Zelda-BotW-Kontakt-Schatten (räumlich gechunked mit Frustum- & Distanz-Culling!):
+ * - Statische InstancedMesh-Chunks unter Bäumen, Häusern, Felsen, Marktständen, Türmen, NPCs
  * - Dynamisches InstancedMesh unter Held (skaliert weich beim Springen/Gleiten!), Welpe, Schafen, Hühnern & Schleimen
- * Erdet alle Objekte wunderschön plastisch auf dem Boden — selbst auf günstigen Android-Tablets bei ~0,1 ms GPU-Zeit!
+ * Erdet alle Objekte wunderschön plastisch auf dem Boden — bei praktisch 0 ms GPU-Last!
  */
 export class ContactShadows {
   readonly group = new THREE.Group();
   private staticSpecs: StaticShadowSpec[] = [];
-  private staticMesh: THREE.InstancedMesh | null = null;
+  private staticChunks: ShadowChunk[] = [];
   private dynMesh: THREE.InstancedMesh;
   private mat: THREE.MeshBasicMaterial;
   private geo: THREE.PlaneGeometry;
@@ -67,41 +75,63 @@ export class ContactShadows {
   }
 
   /** Registriert einen statischen Kontaktschatten für ein festes Welt-Objekt. */
-  addStatic(x: number, z: number, radius: number, alpha = 1): void {
-    this.staticSpecs.push({ x, y: heightAt(x, z) + 0.045, z, r: radius, alpha });
+  addStatic(x: number, z: number, radius: number): void {
+    this.staticSpecs.push({ x, y: heightAt(x, z) + 0.045, z, r: radius });
   }
 
-  /** Baut das gemeinsame statische InstancedMesh (1 einziger Draw-Call für hunderte Objekte!). */
+  /** Baut räumlich gechunkte InstancedMeshes mit echten Bounding-Spheres (Frustum-Culling!). */
   finalize(): void {
-    if (this.staticMesh) {
-      this.group.remove(this.staticMesh);
-      this.staticMesh.dispose();
+    for (const ch of this.staticChunks) {
+      this.group.remove(ch.mesh);
+      ch.mesh.dispose();
     }
-    const n = this.staticSpecs.length;
-    if (n === 0) return;
-    const im = new THREE.InstancedMesh(this.geo, this.mat, n);
-    im.frustumCulled = false;
-    im.renderOrder = 1;
-    for (let i = 0; i < n; i++) {
-      const sp = this.staticSpecs[i];
-      this.p.set(sp.x, sp.y, sp.z);
-      this.s.set(sp.r, sp.r, 1);
-      this.m.compose(this.p, this.q, this.s);
-      im.setMatrixAt(i, this.m);
+    this.staticChunks = [];
+    if (this.staticSpecs.length === 0) return;
+
+    const buckets = new Map<string, StaticShadowSpec[]>();
+    for (const sp of this.staticSpecs) {
+      const k = `${Math.floor(sp.x / CELL_SIZE)},${Math.floor(sp.z / CELL_SIZE)}`;
+      let list = buckets.get(k);
+      if (!list) { list = []; buckets.set(k, list); }
+      list.push(sp);
     }
-    im.instanceMatrix.needsUpdate = true;
-    im.matrixAutoUpdate = false;
-    im.updateMatrix();
-    this.staticMesh = im;
-    this.group.add(im);
+
+    for (const [key, list] of buckets.entries()) {
+      const [gx, gz] = key.split(',').map(Number);
+      const cx = (gx + 0.5) * CELL_SIZE;
+      const cz = (gz + 0.5) * CELL_SIZE;
+      const halfR = Math.hypot(CELL_SIZE * 0.5, CELL_SIZE * 0.5) + 4;
+      const im = new THREE.InstancedMesh(this.geo, this.mat, list.length);
+      im.renderOrder = 1;
+      for (let i = 0; i < list.length; i++) {
+        const sp = list[i];
+        this.p.set(sp.x, sp.y, sp.z);
+        this.s.set(sp.r, sp.r, 1);
+        this.m.compose(this.p, this.q, this.s);
+        im.setMatrixAt(i, this.m);
+      }
+      im.instanceMatrix.needsUpdate = true;
+      im.computeBoundingSphere();
+      im.frustumCulled = true;
+      im.matrixAutoUpdate = false;
+      im.updateMatrix();
+      this.group.add(im);
+      this.staticChunks.push({ cx, cz, halfR, mesh: im });
+    }
+  }
+
+  /** Distanz-Culling für die statischen Schatten-Chunks. */
+  updateCull(px: number, pz: number, maxDist: number): void {
+    for (const ch of this.staticChunks) {
+      ch.mesh.visible = Math.hypot(ch.cx - px, ch.cz - pz) < maxDist + ch.halfR;
+    }
   }
 
   /** Startet den dynamischen Schatten-Frame für Held, Welpe, Tiere & Schleime. */
   beginDynamic(visible: boolean, night: number, stronger = false): void {
     this.group.visible = visible;
     this.dynIdx = 0;
-    // Ohne Echtzeit-ShadowMap (🔋-Modus) tragen die weichen Kontaktschatten die volle Boden-Plastizität!
-    const base = stronger ? 0.58 : 0.42;
+    const base = stronger ? 0.56 : 0.42;
     this.mat.opacity = base * (1 - night * 0.45);
   }
 

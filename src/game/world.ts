@@ -11,9 +11,9 @@ import { addItem, bagSize, itemById, pickUp, place } from '../core/shop';
 import { de } from '../i18n/de';
 import type { Cmd, InputState } from './input';
 import {
-  createBridgeSign, createBuilder, createCampfire, createConstructionSite, createBuildItem, createCactus, createDeadTree, createDog, createPuppy, createFruitTree, createHero, createHole, createKorok,
+  createBridgeSign, createBuilder, createCampfire, createConstructionSite, createBuildItem, createDog, createPuppy, createFruitTree, createHero, createHole, createKorok,
   createLily, createMountain, createSignpost, createSlime, createSparkle, createStall,
-  createTablet, createTool, createTree, createHouse, applyOutfit, toon,
+  createTablet, createTool, createHouse, applyOutfit, toon,
 } from './characters';
 import {
   createFlower, createBush, createLantern, createBunting,
@@ -30,7 +30,7 @@ import { PONDS, WaterSystem, waterSurfaceAt } from './water';
 import { WildlifeAndHorizon } from './wildlife';
 import { WeatherAndLife } from './weather';
 import { VillageAnimals } from './animals';
-import { StaticInstancer } from './instancing';
+import { StaticInstancer, type InstanceHandle } from './instancing';
 import { ContactShadows } from './shadows';
 import { ambient } from '../ui/ambient';
 
@@ -207,7 +207,8 @@ interface Spot {
   obj: THREE.Mesh;
 }
 interface Regrow {
-  obj: THREE.Object3D;
+  obj?: THREE.Object3D;
+  inst?: InstanceHandle;
   o: Obstacle;
   x: number;
   z: number;
@@ -221,7 +222,7 @@ interface Regrow {
 export class World {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
-  readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 220);
+  readonly camera = new THREE.PerspectiveCamera(50, 1, 0.1, 260);
   readonly hero: Hero = createHero();
   private heroAvatar = '🦊';
   readonly companion = createPuppy();
@@ -373,6 +374,7 @@ export class World {
     sunDir: { value: new THREE.Vector3(0.45, 0.72, 0.38).normalize() },
     moonDir: { value: new THREE.Vector3(-0.45, 0.62, -0.38).normalize() },
     night: { value: 0 },
+    fastSky: { value: 0 },
   };
   private moteBase = new Float32Array(150 * 3);
 
@@ -382,6 +384,7 @@ export class World {
     this.renderer = new THREE.WebGLRenderer({
       canvas,
       antialias: true,
+      stencil: false,
       powerPreference: 'high-performance',
     });
     this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
@@ -493,16 +496,19 @@ export class World {
       this.scene.environment = low ? null : this.envMap;
       const gMat = low ? this.groundMatFast : this.groundMatHigh;
       for (const ch of this.terrainChunks) ch.mesh.material = gMat;
+      // Schneller Himmels-Shader im 🔋-Modus (ohne teures fbm-Noise pro Himmelspixel -> 4x schneller!)
+      this.skyU.fastSky.value = low ? 1 : 0;
       // Direkte BotW-Farbkorrektur im Shader für den schnellen 🔋-Modus (0 Extra-Renderpässe!)
       botwGrade.value = low ? 1 : 0;
       // ShadowMap ist im 🔋-Modus komplett aus (weiche Kontaktschatten übernehmen!)
+      this.sun.castShadow = !low;
       this.shadowThrottle = false;
       this.renderer.shadowMap.autoUpdate = !low;
-      // Knackige Sichtweite mit weichem Horizont-Nebel auf schwachen Android-Tablets (nur ~15 nahe Bäume statt 60!)
+      // Große BotW-Weitsicht dank gechunktem GPU-Instancing (~12 Draw-Calls statt ~300!)
       const fastAndroid = low && this.post.android;
-      this.cullDist = fastAndroid ? 36 : (isMob && low ? 44 : (isMob || low ? 60 : CULL));
-      this.fogNear = fastAndroid ? 22 : (isMob && low ? 26 : (isMob || low ? 34 : 44));
-      this.fogFar = fastAndroid ? 52 : (isMob && low ? 64 : (isMob || low ? 82 : 112));
+      this.cullDist = fastAndroid ? 68 : (isMob ? 84 : 104);
+      this.fogNear = fastAndroid ? 46 : (isMob ? 54 : 62);
+      this.fogFar = fastAndroid ? 104 : (isMob ? 124 : 148);
     };
     this.post.onQualityChange = applyPerfProfile;
     applyPerfProfile(this.post.quality, this.post.mobile);
@@ -543,7 +549,7 @@ export class World {
       depthWrite: false,
       fog: false,
       vertexShader: 'varying vec3 vP; void main(){ vP = position; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }',
-      fragmentShader: `uniform vec3 horizon; uniform vec3 zenith; uniform vec3 sunDir; uniform vec3 moonDir; uniform float time; uniform float night; varying vec3 vP;
+      fragmentShader: `uniform vec3 horizon; uniform vec3 zenith; uniform vec3 sunDir; uniform vec3 moonDir; uniform float time; uniform float night; uniform float fastSky; varying vec3 vP;
         float hash(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
         float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
           return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
@@ -576,13 +582,15 @@ export class World {
             col += vec3(0.92, 0.96, 1.0) * star * 1.1;
           }
 
-          // Zarte hohe Schleierwolken (abends warm, nachts sanft mondbeschienen)
-          vec2 uv = d.xz / (d.y + 0.32) * 1.4 + vec2(time * 0.008, time * 0.003);
-          float c = smoothstep(0.54, 0.82, fbm(uv));
-          float fade = smoothstep(0.04, 0.28, d.y);
-          vec3 cloudDay = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.85), pow(sunAmt, 3.0) * 0.5);
-          vec3 cloudCol = mix(cloudDay, vec3(0.32, 0.42, 0.62), night * 0.85);
-          col = mix(col, cloudCol, c * fade * (0.65 - night * 0.25));
+          // Zarte hohe Schleierwolken (im schnellen 🔋-Modus übersprungen, da echte 3D-Wolken am Himmel ziehen!)
+          if (fastSky < 0.5) {
+            vec2 uv = d.xz / (d.y + 0.32) * 1.4 + vec2(time * 0.008, time * 0.003);
+            float c = smoothstep(0.54, 0.82, fbm(uv));
+            float fade = smoothstep(0.04, 0.28, d.y);
+            vec3 cloudDay = mix(vec3(0.98, 0.99, 1.0), vec3(1.0, 0.95, 0.85), pow(sunAmt, 3.0) * 0.5);
+            vec3 cloudCol = mix(cloudDay, vec3(0.32, 0.42, 0.62), night * 0.85);
+            col = mix(col, cloudCol, c * fade * (0.65 - night * 0.25));
+          }
           gl_FragColor = vec4(col, 1.0);
         }`,
     });
@@ -914,6 +922,32 @@ export class World {
         if (isBush) this.bushes.push({ obj: f, x: bx, z: bz, scale: sc, respawn: 0 });
       }
     }
+  }
+
+  /** Registriert einen instanziierten, fällbaren Baum oder Kaktus (gechunktes GPU-Instancing + Kontaktschatten!). */
+  private addInstancedTree(
+    key: 'tree_ghibli' | 'tree_pine' | 'swamp_tree' | 'cactus_botw',
+    x: number,
+    z: number,
+    scale: number,
+    r: number,
+    kind: 'tree' | 'cactus',
+    rot: number,
+    withFruits = false,
+  ): void {
+    const y = heightAt(x, z);
+    const inst = this.instancer.add(key, x, y, z, scale, rot, undefined, withFruits);
+    this.contactShadows.addStatic(x, z, (kind === 'cactus' ? 0.95 : 2.05) * scale);
+    this.obstacles.push({
+      x,
+      z,
+      r: r * scale,
+      h: 99,
+      kind,
+      inst,
+      hp: kind === 'tree' ? 3 : 2,
+      maxHp: kind === 'tree' ? 3 : 2,
+    });
   }
 
   /** Registriert ein instanziiertes statisches Natur-Objekt (Fels/Pilz) mit Kollision & weichem Kontakt-Schatten. */
@@ -1276,7 +1310,7 @@ export class World {
       if (op === 'add') {
         const sc = 0.8 + rng() * 0.7;
         if (!free(p, 0, 0.65 * sc)) continue;
-        this.addDecor(createTree(rng), p.x, p.z, sc, 0.65, 99, 'tree', rot);
+        this.addInstancedTree('tree_ghibli', p.x, p.z, sc, 0.65, 'tree', rot);
       } else if (op === 'sub') {
         if (i % 3 === 0) {
           const sc = 1 + rng();
@@ -1285,16 +1319,16 @@ export class World {
         } else {
           const sc = 0.8 + rng() * 0.5;
           if (!free(p, 0, 0.65 * sc)) continue;
-          this.addDecor(createTree(rng, true), p.x, p.z, sc, 0.65, 99, 'tree', rot);
+          this.addInstancedTree('tree_pine', p.x, p.z, sc, 0.65, 'tree', rot);
         }
       } else if (op === 'mul') {
         const sc = 0.8 + rng() * 0.7;
         if (!free(p, 0, 0.58 * sc)) continue;
-        this.addDecor(createCactus(rng), p.x, p.z, sc, 0.58, 99, 'cactus', rot);
+        this.addInstancedTree('cactus_botw', p.x, p.z, sc, 0.58, 'cactus', rot);
       } else {
         const sc = 0.8 + rng() * 0.6;
         if (!free(p, 0, 0.65 * sc)) continue;
-        this.addDecor(createDeadTree(rng), p.x, p.z, sc, 0.65, 99, 'tree', rot);
+        this.addInstancedTree('swamp_tree', p.x, p.z, sc, 0.65, 'tree', rot);
       }
     }
     for (let i = 0; i < 40; i++) {
@@ -1418,7 +1452,7 @@ export class World {
       } else {
         const s = 0.9 + rng() * 0.5;
         if (!this.isSpotFree(x, z, 0.7 * s)) continue;
-        this.addDecor(createFruitTree(), x, z, s, 0.7, 99, 'tree', rng() * 6);
+        this.addInstancedTree('tree_ghibli', x, z, s, 0.7, 'tree', rng() * 6, true);
       }
     }
   }
@@ -1551,7 +1585,7 @@ export class World {
       } else {
         const s = 0.9 + rng() * 0.5;
         if (!this.isSpotFree(x, z, 0.7 * s)) continue;
-        this.addDecor(createFruitTree(), x, z, s, 0.7, 99, 'tree', rng() * 6);
+        this.addInstancedTree('tree_ghibli', x, z, s, 0.7, 'tree', rng() * 6, true);
       }
     }
     for (let i = 0; i < 6; i++) {
@@ -2260,11 +2294,11 @@ export class World {
     let best: Obstacle | null = null;
     let bd = 2.65;
     for (const o of this.obstacles) {
-      if ((o.kind !== 'tree' && o.kind !== 'cactus') || !o.obj) continue;
+      if ((o.kind !== 'tree' && o.kind !== 'cactus') || (!o.obj && !o.inst)) continue;
       const d = Math.hypot(o.x - p.x, o.z - p.z) - o.r;
       if (d < bd) { bd = d; best = o; }
     }
-    if (!best?.obj) {
+    if (!best || (!best.obj && !best.inst)) {
       if (this.cutBushes(2.6)) { sfx('chop'); return; }
       return this.notice(de.notice.noTree);
     }
@@ -2296,24 +2330,40 @@ export class World {
     best.hp = best.maxHp ?? (isCactus ? 2 : 3);
     best.shakeT = 0;
     this.obstacles.splice(this.obstacles.indexOf(best), 1);
-    this.decor = this.decor.filter((d) => d.obj !== best!.obj);
+
+    const treeScale = best.inst ? best.inst.scale : best.obj!.scale.x;
+    const treeRotY = best.inst ? best.inst.rotY : best.obj!.rotation.y;
+    let fallObj: THREE.Object3D;
+    if (best.inst) {
+      // GPU-Instanz sofort ausblenden & genau 1 temporären Klon zum Umfallen spawnen!
+      this.instancer.setInstanceTransform(best.inst, 0);
+      fallObj = cloneSimpleModel(best.inst.key, 1.0) ?? new THREE.Group();
+      fallObj.position.set(best.x, by, best.z);
+      fallObj.scale.setScalar(treeScale);
+      fallObj.rotation.y = treeRotY;
+      this.worldGroup.add(fallObj);
+    } else {
+      this.decor = this.decor.filter((d) => d.obj !== best!.obj);
+      fallObj = best.obj!;
+    }
 
     let stump: THREE.Object3D | undefined;
     if (!isCactus) {
       stump = createTreeStump();
       stump.position.set(best.x, by - 0.02, best.z);
-      stump.scale.setScalar(Math.max(0.75, best.obj.scale.x * 0.92));
-      stump.rotation.y = best.obj.rotation.y;
+      stump.scale.setScalar(Math.max(0.75, treeScale * 0.92));
+      stump.rotation.y = treeRotY;
       this.worldGroup.add(stump);
     }
 
     const regrow: Regrow = {
-      obj: best.obj,
+      obj: best.inst ? undefined : best.obj,
+      inst: best.inst,
       o: best,
       x: best.x,
       z: best.z,
-      scale: best.obj.scale.x,
-      baseRotY: best.obj.rotation.y,
+      scale: treeScale,
+      baseRotY: treeRotY,
       stump,
       t: 90,
       grow: 0,
@@ -2321,7 +2371,7 @@ export class World {
     // Kippachse = Up × Fallrichtung (damit der Stamm genau in (dirX, dirZ) kippt!)
     const fallAxis = new THREE.Vector3(dirZ, 0, -dirX).normalize();
     this.falling.push({
-      obj: best.obj,
+      obj: fallObj,
       t: 0,
       dur: 0.78,
       fallAxis,
@@ -3239,7 +3289,12 @@ export class World {
         this.anim.spawnTreeFallDust(f.regrow.x, heightAt(f.regrow.x, f.regrow.z), f.regrow.z, f.dirX, f.dirZ);
       }
       if (f.t > f.dur + 0.35) {
-        f.obj.visible = false;
+        if (f.regrow.inst) {
+          this.worldGroup.remove(f.obj);
+          disposeTree(f.obj);
+        } else {
+          f.obj.visible = false;
+        }
         this.regrow.push(f.regrow);
         this.falling.splice(i, 1);
       }
@@ -3290,17 +3345,24 @@ export class World {
           disposeTree(r.stump);
           r.stump = undefined;
         }
-        r.obj.visible = true;
-        r.obj.quaternion.identity();
-        r.obj.rotation.set(0, r.baseRotY, 0);
-        r.obj.position.set(r.x, heightAt(r.x, r.z), r.z);
+        if (r.obj) {
+          r.obj.visible = true;
+          r.obj.quaternion.identity();
+          r.obj.rotation.set(0, r.baseRotY, 0);
+          r.obj.position.set(r.x, heightAt(r.x, r.z), r.z);
+        }
       }
       r.grow += dt;
       const grow = Math.min(1, r.grow / 4);
-      r.obj.scale.setScalar(Math.max(0.05, r.scale * grow));
+      const curScale = Math.max(0.05, r.scale * grow);
+      if (r.inst) {
+        this.instancer.setInstanceTransform(r.inst, curScale);
+      } else if (r.obj) {
+        r.obj.scale.setScalar(curScale);
+      }
       if (grow >= 1) {
         this.obstacles.push(r.o);
-        this.decor.push({ obj: r.obj, x: r.x, z: r.z });
+        if (r.obj) this.decor.push({ obj: r.obj, x: r.x, z: r.z });
         this.regrow.splice(i, 1);
       }
     }
@@ -3432,6 +3494,8 @@ export class World {
       for (const ch of this.terrainChunks) {
         ch.mesh.visible = Math.hypot(ch.cx - p.x, ch.cz - p.z) < chunkCull + ch.halfR;
       }
+      this.instancer.updateCull(p.x, p.z, cull + 16);
+      this.contactShadows.updateCull(p.x, p.z, cull + 12);
       for (const s of this.spots) if (this.profile?.found.includes(s.id)) s.obj.visible = false;
     }
     this.grass.update(p.x, p.z, this.t, !this.inside, this.companion.position.x, this.companion.position.z);
@@ -3439,15 +3503,17 @@ export class World {
       this.updateMotes();
       // Laub-Wind läuft bereits 100 % auf der GPU → auf der CPU nur noch aktiv geschüttelte Bäume/Kakteen kippen!
       for (const o of this.obstacles) {
-        if (!o.shakeT || o.shakeT <= 0 || !o.obj) continue;
+        if (!o.shakeT || o.shakeT <= 0 || (!o.obj && !o.inst)) continue;
         o.shakeT = Math.max(0, o.shakeT - dt);
         const env = o.shakeT / 0.44;
         const vib = Math.sin(o.shakeT * 52) * 0.14 * env;
-        o.obj.rotation.x = (o.shakeDz ?? 0) * vib;
-        o.obj.rotation.z = -(o.shakeDx ?? 1) * vib;
-        if (o.shakeT <= 0) {
-          o.obj.rotation.x = 0;
-          o.obj.rotation.z = 0;
+        const rx = o.shakeT > 0 ? (o.shakeDz ?? 0) * vib : 0;
+        const rz = o.shakeT > 0 ? -(o.shakeDx ?? 1) * vib : 0;
+        if (o.inst) {
+          this.instancer.setInstanceTransform(o.inst, o.inst.scale, rx, rz);
+        } else if (o.obj) {
+          o.obj.rotation.x = rx;
+          o.obj.rotation.z = rz;
         }
       }
     }

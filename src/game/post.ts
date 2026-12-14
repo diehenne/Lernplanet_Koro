@@ -88,8 +88,8 @@ export class PostFX {
   }
 
   private computeLowPixelRatio(): number {
-    // Gestochen scharf auch im 🔋-Modus (iPad & Android volle Schärfe + Hardware-Antialiasing, Geschwindigkeit kommt aus Shader/Shadow/Partikel-Optimierungen!)
-    return Math.min(devicePixelRatio, this.android ? 1.75 : 2);
+    // Gestochen scharf (mit Antialiasing & 4x Anisotropie): DPR 1.5 auf Android spart 27 % Pixel bei null Pixelmatsch, iPad/Mac volle 2.0!
+    return Math.min(devicePixelRatio, this.android ? 1.5 : 2);
   }
 
   private apply(): void {

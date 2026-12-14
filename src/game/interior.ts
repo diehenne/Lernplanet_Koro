@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createBuildItem, createKorok, toon } from './characters';
 import { blob, soft } from './nature';
 import { fabricNormal, plankNormal, plankTexture, plasterNormal } from './textures';
+import type { InstanceHandle } from './instancing';
 
 export interface Obstacle {
   x: number;
@@ -10,6 +11,8 @@ export interface Obstacle {
   h: number;
   kind?: 'tree' | 'cactus' | 'solid' | 'tower';
   obj?: THREE.Object3D;
+  /** Optionaler GPU-Instancing-Handle (für gechunkte, fällbare Bäume & Kakteen). */
+  inst?: InstanceHandle;
   /** Kann beklettert werden (z. B. Aussichtsturm, Felsen). */
   climbable?: boolean;
   /** Verbleibende Schläge für 3-Schlag-Baumfällen. */

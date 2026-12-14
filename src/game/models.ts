@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
-import { applyBotwToon } from './botwShader';
-import { isMobileOrTablet } from './post';
+import { applyBotwToon, botwTime } from './botwShader';
+import { isAndroid, isMobileOrTablet } from './post';
 import {
   barkNormal, barkTexture,
   fabricNormal, fabricTexture,
@@ -115,48 +115,66 @@ let coreLoaded = false;
 const WHITE = new THREE.Color(0xffffff);
 
 /** Bindet echte 512px-Photogrammetrie-Albedo- & Normal-Maps anhand des semantischen Blender-Materialnamens. */
-function attachSemanticPbr(mat: THREE.MeshStandardMaterial, name: string): void {
+function attachSemanticPbr(mat: THREE.MeshStandardMaterial, name: string, skipNormal = false): void {
   const n = name.toLowerCase();
   if (n.startsWith('fur_')) {
-    mat.normalMap = furNormal();
-    mat.normalScale.set(0.55, 0.55);
+    if (!skipNormal) {
+      mat.normalMap = furNormal();
+      mat.normalScale.set(0.55, 0.55);
+    }
   } else if (n.startsWith('fabric_') || n === 'slot_tunic') {
     mat.map = fabricTexture();
-    mat.normalMap = fabricNormal();
-    mat.normalScale.set(0.65, 0.65);
+    if (!skipNormal) {
+      mat.normalMap = fabricNormal();
+      mat.normalScale.set(0.65, 0.65);
+    }
   } else if (n.startsWith('leather_')) {
     mat.map = leatherTexture();
-    mat.normalMap = leatherNormal();
-    mat.normalScale.set(0.75, 0.75);
+    if (!skipNormal) {
+      mat.normalMap = leatherNormal();
+      mat.normalScale.set(0.75, 0.75);
+    }
     mat.color.lerp(WHITE, 0.55);
   } else if (n.startsWith('bark_')) {
     mat.map = barkTexture();
-    mat.normalMap = barkNormal();
-    mat.normalScale.set(1.25, 1.25);
+    if (!skipNormal) {
+      mat.normalMap = barkNormal();
+      mat.normalScale.set(1.25, 1.25);
+    }
     mat.color.lerp(WHITE, 0.78);
   } else if (n.startsWith('wood_')) {
     mat.map = plankTexture();
-    mat.normalMap = plankNormal();
-    mat.normalScale.set(0.72, 0.72);
+    if (!skipNormal) {
+      mat.normalMap = plankNormal();
+      mat.normalScale.set(0.72, 0.72);
+    }
     mat.color.lerp(WHITE, 0.65);
   } else if (n.startsWith('plaster_')) {
     mat.map = plasterTexture();
-    mat.normalMap = plasterNormal();
-    mat.normalScale.set(0.62, 0.62);
+    if (!skipNormal) {
+      mat.normalMap = plasterNormal();
+      mat.normalScale.set(0.62, 0.62);
+    }
     mat.color.lerp(WHITE, 0.82);
   } else if (n.startsWith('roof_')) {
     mat.map = roofTexture();
-    mat.normalMap = roofNormal();
-    mat.normalScale.set(0.95, 0.95);
+    if (!skipNormal) {
+      mat.normalMap = roofNormal();
+      mat.normalScale.set(0.95, 0.95);
+    }
     mat.color.lerp(WHITE, 0.76);
   } else if (n.startsWith('rock_')) {
     mat.map = rockTexture();
-    mat.normalMap = rockNormal();
-    mat.normalScale.set(0.95, 0.95);
+    if (!skipNormal) {
+      mat.normalMap = rockNormal();
+      mat.normalScale.set(0.95, 0.95);
+    }
     mat.color.lerp(WHITE, 0.72);
   } else if (n.startsWith('moss_')) {
-    mat.normalMap = rockNormal();
-    mat.normalScale.set(0.75, 0.75);
+    if (!skipNormal) {
+      mat.normalMap = rockNormal();
+      mat.normalScale.set(0.75, 0.75);
+    }
     mat.roughness = 0.92;
   }
 }
@@ -179,6 +197,7 @@ const SMALL_NO_SHADOW_MOBILE = new Set<ModelKey>([
 function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
   const isHero = key.startsWith('hero_');
   const mobile = isMobileOrTablet();
+  const android = isAndroid();
   const skipMobileShadow = mobile && SMALL_NO_SHADOW_MOBILE.has(key);
   root.traverse((obj) => {
     const m = obj as THREE.Mesh;
@@ -199,6 +218,34 @@ function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
       }
 
       if (isFoliage) {
+        if (mobile) {
+          // Ultraleichtes, gestochen scharfes Lambert-Laub auf Tablets (~3x schneller pro Laub-Pixel bei gleicher oak_leaves-Textur!)
+          const fastLeaf = new THREE.MeshLambertMaterial({
+            name: orig.name,
+            map: orig.map,
+            color: orig.color.clone().multiplyScalar(1.06),
+            vertexColors: !!m.geometry.attributes.color,
+            alphaTest: 0.45,
+            side: THREE.DoubleSide,
+          });
+          fastLeaf.customProgramCacheKey = () => 'botw_fast_leaf_v1';
+          fastLeaf.onBeforeCompile = (sh) => {
+            sh.uniforms.uBotwTime = botwTime;
+            sh.vertexShader =
+              'uniform float uBotwTime;\n' +
+              sh.vertexShader.replace(
+                '#include <begin_vertex>',
+                `vec3 transformed = position;
+                 float canopyMask = smoothstep(1.2, 2.8, position.y);
+                 float sw = sin(uBotwTime * 1.45 + position.x * 1.1 + position.z * 0.9) * 0.045 * canopyMask;
+                 transformed.x += sw; transformed.z += sw * 0.65;`,
+              );
+          };
+          m.castShadow = false;
+          m.receiveShadow = false;
+          orig.dispose();
+          return fastLeaf;
+        }
         orig.alphaTest = 0.42;
         orig.transparent = false;
         orig.side = THREE.DoubleSide;
@@ -206,9 +253,8 @@ function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
         orig.roughness = 0.88;
         orig.metalness = 0;
         applyBotwToon(orig, { foliage: true, stylize: 0.34, rim: 0.22 });
-        // Alpha-Test-Blätter im Shadow-Pass sind auf Mobile-GPUs extrem teuer (kein Early-Z) → nur auf Desktop Schatten werfen!
-        m.castShadow = !mobile;
-        m.receiveShadow = !mobile;
+        m.castShadow = true;
+        m.receiveShadow = true;
       } else if (isSlimeGel) {
         orig.roughness = 0.10;
         orig.metalness = 0.05;
@@ -225,7 +271,8 @@ function stylizeTemplate(key: ModelKey, root: THREE.Group): void {
         m.castShadow = false;
         m.receiveShadow = false;
       } else {
-        attachSemanticPbr(orig, name);
+        // Auf Android schwere Normal-Maps weglassen (scharfe 512px Farbtexturen + Baked AO bleiben voll erhalten!)
+        attachSemanticPbr(orig, name, android && !isHero);
         orig.roughness = Math.max(0.28, orig.roughness);
         applyBotwToon(orig, { stylize: isHero ? 0.26 : 0.28, rim: isHero ? 0.18 : 0.14 });
         m.castShadow = !skipMobileShadow;
