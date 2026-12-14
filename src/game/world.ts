@@ -381,10 +381,10 @@ export class World {
     const android = isAndroid();
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: !mobile,
+      antialias: true,
       powerPreference: 'high-performance',
     });
-    this.renderer.setPixelRatio(Math.min(devicePixelRatio, android ? 0.72 : mobile ? 1.25 : 2));
+    this.renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !android;
     this.renderer.shadowMap.type = android ? THREE.BasicShadowMap : mobile ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
     // Echter physikalischer Sonnen-Himmel als Umgebungslicht (PMREM) — auf Android übersprungen (spart IBL auf jedem Pixel!)

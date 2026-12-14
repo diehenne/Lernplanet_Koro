@@ -61,11 +61,11 @@ export class PostFX {
     // Android-Tablets starten direkt im flüssigen 🔋-Modus (alle 3D-Modelle bleiben voll schön, ohne teure Partikel/Bloom-Last!)
     const def: Quality = this.android ? 'low' : 'med';
     this.quality = saved === 'low' || saved === 'med' || saved === 'high' ? saved : def;
-    this.ratio = Math.min(devicePixelRatio, this.android ? 1.0 : this.mobile ? 1.25 : 2);
+    this.ratio = Math.min(devicePixelRatio, 2);
 
     const target = new THREE.WebGLRenderTarget(1, 1, {
       type: this.mobile ? THREE.UnsignedByteType : THREE.HalfFloatType,
-      samples: this.mobile ? 0 : 4,
+      samples: 4,
     });
     this.composer = new EffectComposer(renderer, target);
     this.composer.addPass(new RenderPass(scene, camera));
@@ -87,15 +87,9 @@ export class PostFX {
     this.apply();
   }
 
-  private lowScale = 1.0;
-
   private computeLowPixelRatio(): number {
-    if (!this.android) return Math.min(devicePixelRatio, 1.0) * this.lowScale;
-    // Auf Android-Tablets (z. B. 2000x1200 IdeaPad) 3D-Canvas auf ~960px lange Kante deckeln -> 50-65% weniger GPU-Pixel!
-    const longSide = Math.max(innerWidth, innerHeight, 1);
-    const targetLong = 920 * this.lowScale;
-    const cap = Math.min(0.75, Math.max(0.48, targetLong / longSide));
-    return Math.min(devicePixelRatio, cap);
+    // Gestochen scharf auch im 🔋-Modus (iPad & Android volle Schärfe + Hardware-Antialiasing, Geschwindigkeit kommt aus Shader/Shadow/Partikel-Optimierungen!)
+    return Math.min(devicePixelRatio, this.android ? 1.75 : 2);
   }
 
   private apply(): void {
@@ -129,7 +123,7 @@ export class PostFX {
     }
   }
 
-  // Schlechte Bildrate -> Qualität/Auflösung zügig & sanft absenken bis es flüssig läuft.
+  // Schlechte Bildrate -> schaltet Effekte stufenweise runter (high -> med -> low), behält aber die scharfe Auflösung!
   render(dt: number): void {
     if (dt > 0.042) this.slow++;
     else if (dt < 0.028) this.slow = Math.max(0, this.slow - 1);
@@ -137,12 +131,8 @@ export class PostFX {
       this.slow = 0;
       if (this.quality === 'high') this.setQuality('med');
       else if (this.quality === 'med') this.setQuality('low');
-      else if (this.lowScale > 0.72) {
-        this.lowScale = Math.max(0.70, this.lowScale - 0.12);
-        this.renderer.setPixelRatio(this.computeLowPixelRatio());
-      }
     }
-    // Auf 'low' (🔋) direkt ohne teuren EffectComposer/Bloom rendern -> massiver FPS- & Akku-Gewinn auf Tablets!
+    // Auf 'low' (🔋) direkt ohne teuren EffectComposer/Bloom rendern -> scharf durch natives Antialiasing + maximal schnell!
     if (this.quality === 'low') {
       this.renderer.render(this.scene, this.camera);
     } else {

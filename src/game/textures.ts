@@ -1,7 +1,6 @@
 import * as THREE from 'three';
-import { isMobileOrTablet } from './post';
 
-const ANISO = isMobileOrTablet() ? 1 : 4;
+const ANISO = 4;
 
 function rng(seed: number): () => number {
   let s = seed >>> 0;
