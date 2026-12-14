@@ -2043,28 +2043,37 @@ export class World {
 
   /**
    * Berechnet den exakten 3D-Zielpunkt in der Mitte des Fadenkreuzes (Kamera-Mittelstrahl).
-   * Prüft zuerst Ziel-Ballons & Schleime nahe dem Fadenkreuz-Strahl, sonst Gelände-Schnittpunkt.
+   * Prüft nur Ziele VOR dem Helden (keine Parallaxe-Fehler im Nahbereich!):
+   * 1. Ziel-Ballons & Schleime im Fadenkreuz (entfernungsabhängige Winkel-Toleranz)
+   * 2. Nächster Treffer auf Hindernissen (Bäume, Felsen, Häuser, Türme) oder Gelände
    */
   private computeBowAim(): { point: THREE.Vector3; locked: boolean } {
     this.camera.updateMatrixWorld();
     const ro = this.camera.position;
     const rd = this.camera.getWorldDirection(this.aimRayDir);
+    const hp = this.hero.position;
+    // Abstand des Helden entlang des Kamerastrahls -> niemals Ziele HINTER dem Helden erfassen!
+    const heroProj = (hp.x - ro.x) * rd.x + (hp.y + 1.15 - ro.y) * rd.y + (hp.z - ro.z) * rd.z;
+    const minProj = Math.max(1.2, heroProj + 0.45);
 
     let bestDist = Infinity;
     let locked = false;
     const out = this.aimTargetPos;
 
     // 1. Ziel-Ballons & Schleime prüfen, die im/nahe am Fadenkreuz liegen
-    const checkTarget = (tx: number, ty: number, tz: number, tol: number) => {
+    const checkTarget = (tx: number, ty: number, tz: number, extraTol: number) => {
       const dx = tx - ro.x, dy = ty - ro.y, dz = tz - ro.z;
       const proj = dx * rd.x + dy * rd.y + dz * rd.z;
-      if (proj < 2.2 || proj > 50) return;
+      if (proj < minProj || proj > 52) return;
       const px = dx - rd.x * proj;
       const py = dy - rd.y * proj;
       const pz = dz - rd.z * proj;
       const perp = Math.hypot(px, py, pz);
+      // Winkelgetreue Toleranz: im Nahbereich eng & präzise, in der Ferne fair passend zum Fadenkreuz-Ring
+      const distFromHero = Math.max(0.5, proj - heroProj);
+      const tol = Math.min(1.5, Math.max(0.68, extraTol + distFromHero * 0.032));
       if (perp > tol) return;
-      const score = perp * 8 + proj * 0.15;
+      const score = perp / tol;
       if (score < bestDist) {
         bestDist = score;
         out.set(tx, ty, tz);
@@ -2072,28 +2081,44 @@ export class World {
       }
     };
     for (const tg of this.targets) {
-      if (tg.respawn <= 0 && tg.obj.visible) checkTarget(tg.x, tg.obj.position.y, tg.z, 1.35);
+      if (tg.respawn <= 0 && tg.obj.visible) checkTarget(tg.x, tg.obj.position.y, tg.z, 0.62);
     }
     for (const e of this.enemies) {
-      if (e.dead <= 0 && e.hp > 0) checkTarget(e.x, heightAt(e.x, e.z) + 0.65, e.z, 1.25);
+      if (e.dead <= 0 && e.hp > 0) checkTarget(e.x, heightAt(e.x, e.z) + 0.60, e.z, 0.58);
     }
     if (locked) return { point: out, locked: true };
 
-    // 2. Kein Ziel direkt erfasst -> exakter Punkt auf dem Fadenkreuz-Strahl (Gelände-Schnittpunkt oder 42m voraus)
-    for (let d = 5; d <= 44; d += 0.9) {
+    // 2. Kein Ballon/Schleim erfasst -> nächster Schnittpunkt mit nahen Hindernissen (Bäume/Felsen/Häuser) oder Gelände!
+    let bestD = 44;
+    for (const o of this.obstacles) {
+      if (o.obj && !o.obj.visible) continue;
+      const base = heightAt(o.x, o.z);
+      const midY = base + Math.min(o.h, 4.5) * 0.5;
+      const dx = o.x - ro.x, dy = midY - ro.y, dz = o.z - ro.z;
+      const proj = dx * rd.x + dy * rd.y + dz * rd.z;
+      if (proj < minProj || proj >= bestD) continue;
+      const rx = ro.x + rd.x * proj;
+      const ry = ro.y + rd.y * proj;
+      const rz = ro.z + rd.z * proj;
+      const hRad = o.kind === 'tree' ? o.r * 1.6 : o.r;
+      if (ry >= base - 0.1 && ry <= base + Math.min(o.h, 5.5) && Math.hypot(rx - o.x, rz - o.z) <= hRad) {
+        bestD = Math.max(minProj, proj - hRad * 0.5);
+      }
+    }
+    for (let d = minProj; d <= bestD; d += d < heroProj + 10 ? 0.45 : 0.85) {
       const x = ro.x + rd.x * d;
       const y = ro.y + rd.y * d;
       const z = ro.z + rd.z * d;
       if (y <= heightAt(x, z) + 0.08) {
-        out.set(x, y, z);
-        return { point: out, locked: false };
+        bestD = d;
+        break;
       }
     }
-    out.set(ro.x + rd.x * 42, ro.y + rd.y * 42, ro.z + rd.z * 42);
+    out.set(ro.x + rd.x * bestD, ro.y + rd.y * bestD, ro.z + rd.z * bestD);
     return { point: out, locked: false };
   }
 
-  /** Verschießt einen leuchtenden Pfeil exakt dorthin, wo das Fadenkreuz hinzeigt! */
+  /** Verschießt einen leuchtenden Pfeil ballistisch exakt dorthin, wo das Fadenkreuz hinzeigt (nah & fern!). */
   private shootBow(): void {
     if (this.inside) return;
     sfx('bow');
@@ -2109,23 +2134,21 @@ export class World {
 
     const fx = Math.sin(this.hero.rotation.y);
     const fz = Math.cos(this.hero.rotation.y);
-    const sx = p.x + fx * 0.62;
-    const sy = p.y + 1.22;
-    const sz = p.z + fz * 0.62;
+    const sx = p.x + fx * 0.42;
+    const sy = p.y + 1.16;
+    const sz = p.z + fz * 0.42;
 
     const dx = point.x - sx;
     const dy = point.y - sy;
     const dz = point.z - sz;
-    const dist = Math.max(1, Math.hypot(dx, dy, dz));
+    const dist = Math.max(0.45, Math.hypot(dx, dy, dz));
     const spd = 30;
     const g = 6.5;
-    const flightT = Math.min(1.6, dist / spd);
-    // Exakte Schwerkraft-Kompensation, damit der Pfeil genau im Fadenkreuz einschlägt!
-    const aimDy = dy + 0.5 * g * flightT * flightT;
-    const aimLen = Math.hypot(dx, aimDy, dz) || 1;
-    const vx = (dx / aimLen) * spd;
-    const vy = (aimDy / aimLen) * spd;
-    const vz = (dz / aimLen) * spd;
+    // Mathematisch exakte Parabel: nach genau flightT landet der Pfeil millimetergenau auf (point.x, point.y, point.z)!
+    const flightT = dist / spd;
+    const vx = dx / flightT;
+    const vz = dz / flightT;
+    const vy = (dy + 0.5 * g * flightT * flightT) / flightT;
 
     const arrow = new THREE.Group();
     const shaft = new THREE.Mesh(
@@ -3281,49 +3304,55 @@ export class World {
       tg.obj.rotation.y += dt * 0.8;
     }
 
-    // Fliegende Pfeile prüfen Treffer auf Schleime, Ziel-Ballons & Boden
+    // Kürzester Abstand eines Zielpunkts zum Pfeil-Flugsegment P0->P1 (verhindert Durchfliegen/Tunneling auf jeder Distanz!)
+    const segDist = (tx: number, ty: number, tz: number, x0: number, y0: number, z0: number, x1: number, y1: number, z1: number): number => {
+      const sdx = x1 - x0, sdy = y1 - y0, sdz = z1 - z0;
+      const len2 = sdx * sdx + sdy * sdy + sdz * sdz;
+      const u = len2 > 1e-6 ? Math.max(0, Math.min(1, ((tx - x0) * sdx + (ty - y0) * sdy + (tz - z0) * sdz) / len2)) : 0;
+      return Math.hypot(tx - (x0 + sdx * u), ty - (y0 + sdy * u), tz - (z0 + sdz * u));
+    };
+
+    // Fliegende Pfeile prüfen Treffer auf Ziel-Ballons, Schleime & erst danach Boden!
+    const g = 6.5;
     for (let i = this.arrows.length - 1; i >= 0; i--) {
       const a = this.arrows[i];
+      const px = a.x, py = a.y, pz = a.z;
       a.t += dt;
-      a.vy -= 6.5 * dt;
+      // Exakte Parabel-Integration (unabhängig von der Framerate!)
       a.x += a.vx * dt;
-      a.y += a.vy * dt;
+      a.y += (a.vy - 0.5 * g * dt) * dt;
       a.z += a.vz * dt;
+      a.vy -= g * dt;
       a.obj.position.set(a.x, a.y, a.z);
       a.obj.lookAt(a.x + a.vx, a.y + a.vy, a.z + a.vz);
 
-      let remove = a.t > 2.2 || a.y <= heightAt(a.x, a.z) + 0.05;
-      if (remove && a.t <= 2.2) {
-        this.anim.spawnSparks(a.x, a.y, a.z, 0xd8c8a0, 5);
-      }
+      let remove = false;
 
-      // Treffer auf Ziel-Ballon (+5 Rubine!)
-      if (!remove) {
-        for (const tg of this.targets) {
-          if (tg.respawn > 0 || !tg.obj.visible) continue;
-          if (Math.hypot(a.x - tg.x, a.y - tg.obj.position.y, a.z - tg.z) < 0.92) {
-            tg.respawn = 60;
-            tg.obj.visible = false;
-            remove = true;
-            sfx('target');
-            setTimeout(() => sfx('coin'), 150);
-            this.addShake(0.10);
-            this.anim.spawnGelBurst(tg.x, tg.obj.position.y, tg.z, tg.color, 18);
-            this.anim.spawnSparks(tg.x, tg.obj.position.y, tg.z, 0xffe46b, 14);
-            earn(this.profile, 5);
-            this.notice(`🎯 Volltreffer! +5 Rubine`);
-            this.onChange();
-            break;
-          }
+      // 1. ZUERST Treffer auf Ziel-Ballon entlang des gesamten Flugsegments prüfen (+5 Rubine!)
+      for (const tg of this.targets) {
+        if (tg.respawn > 0 || !tg.obj.visible) continue;
+        if (segDist(tg.x, tg.obj.position.y, tg.z, px, py, pz, a.x, a.y, a.z) < 1.05) {
+          tg.respawn = 60;
+          tg.obj.visible = false;
+          remove = true;
+          sfx('target');
+          setTimeout(() => sfx('coin'), 150);
+          this.addShake(0.10);
+          this.anim.spawnGelBurst(tg.x, tg.obj.position.y, tg.z, tg.color, 18);
+          this.anim.spawnSparks(tg.x, tg.obj.position.y, tg.z, 0xffe46b, 14);
+          earn(this.profile, 5);
+          this.notice(`🎯 Volltreffer! +5 Rubine`);
+          this.onChange();
+          break;
         }
       }
 
-      // Treffer auf Schleime aus der Ferne!
+      // 2. Treffer auf Schleime entlang des gesamten Flugsegments prüfen (auch bei sehr nahen Zielen!)
       if (!remove) {
         for (const e of this.enemies) {
           if (e.dead > 0 || e.hp <= 0) continue;
-          const ey = heightAt(e.x, e.z) + 0.55;
-          if (Math.hypot(a.x - e.x, a.y - ey, a.z - e.z) < 0.95) {
+          const ey = heightAt(e.x, e.z) + 0.60;
+          if (segDist(e.x, ey, e.z, px, py, pz, a.x, a.y, a.z) < 1.05) {
             remove = true;
             e.hp -= 1;
             e.flashT = 0.16;
@@ -3348,6 +3377,12 @@ export class World {
             break;
           }
         }
+      }
+
+      // 3. Erst DANACH Boden-Aufprall oder Flugzeit-Ende prüfen!
+      if (!remove && (a.t > 2.4 || a.y <= heightAt(a.x, a.z) + 0.05)) {
+        remove = true;
+        if (a.t <= 2.4) this.anim.spawnSparks(a.x, a.y, a.z, 0xd8c8a0, 5);
       }
 
       // Pfeil-Funken während des Fluges
