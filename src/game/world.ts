@@ -1070,7 +1070,7 @@ export class World {
       const baseY = heightAt(x, z) + lift;
       grp.position.set(x, baseY, z);
       this.worldGroup.add(grp);
-      this.decor.push({ obj: grp, x, z });
+      // Nicht in this.decor eintragen (Sichtbarkeit & 2-Min-Respawn werden exklusiv in updateArrowsAndTargets gesteuert!)
       this.targets.push({ obj: grp, x, baseY, z, color: col, respawn: 0 });
     });
   }
@@ -1967,6 +1967,7 @@ export class World {
       if (Math.hypot(b.x - p.x, b.z - p.z) > range) continue;
       cutAny = true;
       b.respawn = 45;
+      b.obj.userData.cutHidden = true;
       b.obj.visible = false;
       const by = heightAt(b.x, b.z);
       this.anim.spawnCanopyLeaves(b.x, by - 2.1, b.z, false, 10);
@@ -3157,6 +3158,7 @@ export class World {
       if (b.respawn <= 0) continue;
       b.respawn -= dt;
       if (b.respawn <= 0) {
+        b.obj.userData.cutHidden = false;
         b.obj.visible = true;
         b.obj.scale.setScalar(b.scale);
       }
@@ -3291,15 +3293,18 @@ export class World {
 
   private updateArrowsAndTargets(dt: number): void {
     const p = this.hero.position;
-    // Ziel-Ballons schweben sanft auf und ab (und erscheinen nach 60s wieder)
+    // Ziel-Ballons schweben sanft auf und ab (bleiben nach Treffer volle 2 Minuten unsichtbar!)
     for (let i = 0; i < this.targets.length; i++) {
       const tg = this.targets[i];
       if (tg.respawn > 0) {
         tg.respawn -= dt;
-        if (tg.respawn <= 0) tg.obj.visible = true;
+        tg.obj.visible = false;
+        if (tg.respawn <= 0) tg.respawn = 0;
         continue;
       }
-      if (!tg.obj.visible) continue;
+      const inRange = !this.inside && Math.hypot(tg.x - p.x, tg.z - p.z) < this.cullDist + 10;
+      tg.obj.visible = inRange;
+      if (!inRange) continue;
       tg.obj.position.y = tg.baseY + Math.sin(this.t * 2.1 + i * 1.3) * 0.32;
       tg.obj.rotation.y += dt * 0.8;
     }
@@ -3332,7 +3337,7 @@ export class World {
       for (const tg of this.targets) {
         if (tg.respawn > 0 || !tg.obj.visible) continue;
         if (segDist(tg.x, tg.obj.position.y, tg.z, px, py, pz, a.x, a.y, a.z) < 1.05) {
-          tg.respawn = 60;
+          tg.respawn = 120;
           tg.obj.visible = false;
           remove = true;
           sfx('target');
@@ -3403,7 +3408,9 @@ export class World {
     const p = this.hero.position;
     if (this.frameNo % 6 === 0 && !this.inside) {
       const cull = this.cullDist;
-      for (const d of this.decor) d.obj.visible = Math.abs(d.x - p.x) < cull && Math.abs(d.z - p.z) < cull && Math.hypot(d.x - p.x, d.z - p.z) < cull;
+      for (const d of this.decor) {
+        d.obj.visible = !d.obj.userData.cutHidden && Math.abs(d.x - p.x) < cull && Math.abs(d.z - p.z) < cull && Math.hypot(d.x - p.x, d.z - p.z) < cull;
+      }
       const chunkCull = this.fogFar + 18;
       for (const ch of this.terrainChunks) {
         ch.mesh.visible = Math.hypot(ch.cx - p.x, ch.cz - p.z) < chunkCull + ch.halfR;
