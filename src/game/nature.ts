@@ -150,8 +150,29 @@ export function createFruitTree(): THREE.Group {
   return g;
 }
 
+function cloneMushroomGlb(color: number): THREE.Group | null {
+  const m = cloneSimpleModel('mushroom_botw', 1.0);
+  if (!m) return null;
+  if (color !== 0xe8546b) {
+    m.traverse((o) => {
+      const meshObj = o as THREE.Mesh;
+      if (meshObj.isMesh && meshObj.material instanceof THREE.MeshStandardMaterial && meshObj.material.name.includes('mushroom_cap')) {
+        const cloned = meshObj.material.clone();
+        cloned.color.setHex(color);
+        meshObj.material = cloned;
+      }
+    });
+  }
+  return m;
+}
+
 export function createMushroom(color = 0xe8546b): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneMushroomGlb(color);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   const one = (s: number, x: number, z: number, tilt: number): THREE.Group => {
     const m = new THREE.Group();
     const stem = setup(new THREE.Mesh(new THREE.LatheGeometry([[0.17, 0], [0.12, 0.08], [0.1, 0.25], [0.12, 0.4], [0, 0.4]].map(([x, y]) => new THREE.Vector2(x, y)), 18), toon(0xfff0d0)));
@@ -178,6 +199,10 @@ export function createMushroom(color = 0xe8546b): THREE.Group {
     return m;
   };
   g.add(one(1, 0, 0, 0.05), one(0.6, 0.38, 0.12, 0.2), one(0.45, -0.3, 0.25, -0.15));
+  onModelsReady(() => {
+    const m = cloneMushroomGlb(color);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 

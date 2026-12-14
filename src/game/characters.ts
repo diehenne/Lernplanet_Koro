@@ -584,11 +584,20 @@ export function createTablet(): THREE.Group {
 
 export function createBridgeSign(): THREE.Group {
   const g = new THREE.Group();
+  const glb = cloneSimpleModel('bridge_sign', 1.0);
+  if (glb) {
+    g.add(glb);
+    return g;
+  }
   for (const s of [-1, 1]) g.add(at(mesh(new THREE.CylinderGeometry(0.12, 0.12, 1.5, 12), 0x8a5a2b), s * 1.1, 0.75, 0));
   for (let i = 0; i < 5; i++) {
     if (i === 2) continue;
     g.add(at(mesh(new THREE.BoxGeometry(0.42, 0.1, 1.2), 0xc58b4a), -0.9 + i * 0.45, 0.2, 0));
   }
+  onModelsReady(() => {
+    const m = cloneSimpleModel('bridge_sign', 1.0);
+    if (m) swapGroupContent(g, m);
+  });
   return g;
 }
 
@@ -867,7 +876,18 @@ export function createDog(): THREE.Group {
   g.add(at(head, 0, 1.12, 0.12));
   const tail = taper([[0, 0.25, -0.4], [0.3, 0.2, -0.65], [0.55, 0.4, -0.55]], 0.09, 0.05, fur);
   g.add(tail);
+  const bindGlbDog = (): boolean => {
+    const tpl = getModel('bello_dog');
+    if (!tpl) return false;
+    const c = tpl.clone(true);
+    const hObj = c.getObjectByName('head') ?? c;
+    const tObj = c.getObjectByName('tail') ?? c;
+    swapGroupContent(g, c);
+    g.userData = { head: hObj, tail: tObj };
+    return true;
+  };
   g.userData = { head, tail };
+  if (!bindGlbDog()) onModelsReady(() => bindGlbDog());
   return outline(g);
 }
 
@@ -891,7 +911,17 @@ export function createBuilder(): THREE.Group {
   const wall = new THREE.Group();
   for (const [x, y, col] of bricks) wall.add(at(mesh(new THREE.BoxGeometry(0.4, 0.2, 0.25), col), x, y, 0));
   g.add(at(wall, 1.0, 0, 0.3));
+  const bindGlbBuilder = (): boolean => {
+    const tpl = getModel('builder_npc');
+    if (!tpl) return false;
+    const c = tpl.clone(true);
+    const hObj = c.getObjectByName('head') ?? c;
+    swapGroupContent(g, c);
+    g.userData = { head: hObj };
+    return true;
+  };
   g.userData = { head };
+  if (!bindGlbBuilder()) onModelsReady(() => bindGlbBuilder());
   return outline(g);
 }
 

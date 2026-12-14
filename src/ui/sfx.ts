@@ -2,7 +2,7 @@
 export type Sfx =
   | 'swing' | 'hit' | 'slime' | 'chop' | 'treefall' | 'dig' | 'treasure' | 'chest' | 'jump' | 'land'
   | 'coin' | 'place' | 'pickup' | 'portal' | 'discover' | 'door' | 'buy' | 'equip' | 'nope' | 'correct' | 'ignite'
-  | 'splash' | 'glide' | 'climb' | 'spin' | 'thud' | 'bow' | 'target' | 'celebrate';
+  | 'splash' | 'glide' | 'climb' | 'spin' | 'thud' | 'bow' | 'target' | 'celebrate' | 'baa' | 'cluck' | 'flutter';
 
 let ctx: AudioContext | null = null;
 let noise: AudioBuffer | null = null;
@@ -181,6 +181,21 @@ export function sfx(name: Sfx): void {
     case 'celebrate':
       // Fröhliche kleine Jubel-Fanfare
       [523, 659, 784, 1047].forEach((f, i) => tone(c, t + i * 0.08, f, f, { d: 0.24, v: 0.18 }, 'triangle'));
+      break;
+    case 'baa':
+      // Sanftes Schaf-Blöken
+      tone(c, t, 310, 270, { a: 0.03, d: 0.28, v: 0.12 }, 'sawtooth');
+      tone(c, t + 0.04, 620, 540, { a: 0.03, d: 0.22, v: 0.06 }, 'triangle');
+      break;
+    case 'cluck':
+      // Kurzes fröhliches Hühner-Glucksen
+      tone(c, t, 680, 420, { d: 0.07, v: 0.12 }, 'triangle');
+      tone(c, t + 0.08, 760, 460, { d: 0.08, v: 0.11 }, 'triangle');
+      break;
+    case 'flutter':
+      // Kurzes Flügel-Flattern beim Auffliegen kleiner Wiesen-Vögel
+      hiss(c, t, 900, 1800, { d: 0.14, v: 0.11 }, 1.5);
+      tone(c, t + 0.02, 2600, 3400, { d: 0.07, v: 0.06 }, 'sine');
       break;
   }
 }

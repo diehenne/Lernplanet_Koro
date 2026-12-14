@@ -29,6 +29,7 @@ import { cloneSimpleModel, ensureAvatarModel, onModelsReady, preloadModels, swap
 import { PONDS, WaterSystem, waterSurfaceAt } from './water';
 import { WildlifeAndHorizon } from './wildlife';
 import { WeatherAndLife } from './weather';
+import { VillageAnimals } from './animals';
 import { ambient } from '../ui/ambient';
 
 const SKY_TINT = new THREE.Color(0.48, 0.72, 1.18);
@@ -326,6 +327,7 @@ export class World {
   private water!: WaterSystem;
   private wildlife!: WildlifeAndHorizon;
   private weather!: WeatherAndLife;
+  private animals!: VillageAnimals;
   private sunDir = new THREE.Vector3(0.45, 0.72, 0.38).normalize();
   private moonDir = new THREE.Vector3(-0.45, 0.62, -0.38).normalize();
   private sunColNow = new THREE.Color(0xfff0d0);
@@ -415,6 +417,8 @@ export class World {
       this.weather.addChimney(h.x + 0.75, heightAt(h.x, h.z) + 3.25, h.z - 0.55);
     }
     this.scene.add(this.weather.group);
+    this.animals = new VillageAnimals((x, z, r) => this.isSpotFree(x, z, r));
+    this.scene.add(this.animals.group);
     ambient.unlock();
     this.grass = new Grass(heightAt, (x, z, out) => {
       blend(x, z, (op) => new THREE.Color(THEMES[op].ground), out, 14);
@@ -2891,6 +2895,11 @@ export class World {
     if (this.builder) {
       const db = Math.hypot(this.builder.position.x - hero.position.x, this.builder.position.z - hero.position.z);
       this.builder.rotation.z = Math.sin(this.t * (db < 6 ? 4.2 : 1.6)) * (db < 6 ? 0.06 : 0.025);
+      const head = this.builder.userData.head as THREE.Object3D | undefined;
+      if (head) {
+        head.rotation.y = Math.sin(this.t * (db < 6 ? 2.4 : 1.3)) * (db < 6 ? 0.22 : 0.14);
+        head.rotation.x = db < 6 ? Math.sin(this.t * 4.2) * 0.09 : 0;
+      }
     }
 
     // Lebendige Koroks: drehen sich sanft zum Helden um & hüpfen freudig bei Annäherung!
@@ -3228,6 +3237,7 @@ export class World {
     this.water.update(this.t, this.skyColor, this.sunColNow, lightDir, !this.inside, p, dt);
     this.wildlife.update(this.t, this.camera.position, p, this.skyColor, this.sunColNow, lightDir, Math.max(0.15, sunHeight * (1 - night * 0.7)), !this.inside);
     this.weather.update(dt, this.t, p, this.biome, night, !this.inside);
+    this.animals.update(dt, this.t, p, !this.inside);
 
     // BotW-Naturklänge & seltene Klavier-Akzente aktualisieren
     const nearPond = !this.inside && (Math.hypot(p.x, p.z + 0.5) < 8 || PONDS.some((pd) => Math.hypot(p.x - pd.x, p.z - pd.z) < Math.max(pd.rx, pd.rz) + 5));

@@ -47,7 +47,14 @@ export type ModelKey =
   | 'area_german'
   | 'area_general'
   | 'area_sudoku'
-  | 'area_puzzle';
+  | 'area_puzzle'
+  | 'bello_dog'
+  | 'builder_npc'
+  | 'mushroom_botw'
+  | 'bridge_sign'
+  | 'sheep_botw'
+  | 'chicken_botw'
+  | 'meadow_bird';
 
 export const AVATAR_MODEL: Record<string, ModelKey> = {
   '🦊': 'hero_fox',
@@ -89,6 +96,13 @@ const CORE_MODELS: ModelKey[] = [
   'area_general',
   'area_sudoku',
   'area_puzzle',
+  'bello_dog',
+  'builder_npc',
+  'mushroom_botw',
+  'bridge_sign',
+  'sheep_botw',
+  'chicken_botw',
+  'meadow_bird',
 ];
 
 const cache: Partial<Record<ModelKey, THREE.Group>> = {};
